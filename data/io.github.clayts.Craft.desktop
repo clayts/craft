@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Craft
+GenericName=Code Editor
+Comment=A minimal code editor
+Keywords=code;editor;programming;development;text;
+Exec=craft %F
+Icon=io.github.clayts.Craft
+Terminal=false
+StartupNotify=true
+Categories=GNOME;GTK;Development;IDE;
+MimeType=text/plain;

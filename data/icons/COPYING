@@ -52,3 +52,7 @@ be their owners' trademarks:
   craft-asciidoc, craft-astro, craft-commonlisp, craft-desktop, craft-dotnet,
   craft-erlang, craft-fortran, craft-gtkrc, craft-logcat, craft-nsis,
   craft-pascal, craft-scilab, craft-solidity, craft-toml.
+
+The exceptions to all of these are Craft's own icons, io.github.clayts.Craft and
+io.github.clayts.Craft-symbolic, under apps, which are licensed as Craft is,
+under the GPL 3 or later.

@@ -4,6 +4,7 @@ mod config;
 mod editor;
 mod git;
 mod lsp;
+mod scheme;
 mod sidebar;
 mod theme;
 mod ui;
@@ -64,6 +65,7 @@ fn startup(app: &adw::Application) {
     CONFIG_ERRORS.replace(
         errors
             .map(str::to_owned)
+            .chain(scheme::errors())
             .chain(lsp::config_errors())
             .collect(),
     );

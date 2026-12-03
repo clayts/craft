@@ -176,3 +176,17 @@ pub fn display_name(file: &gio::File) -> String {
         |name| glib::filename_display_name(name).into(),
     )
 }
+
+/// Runs `test` on GTK's thread, with `GtkSourceView` ready, unless there is
+/// no display for GTK, as in a build's sandbox.
+#[cfg(test)]
+pub fn with_gtk(test: impl FnOnce() + Send + std::panic::UnwindSafe + 'static) {
+    if std::env::var_os("DISPLAY").is_none() && std::env::var_os("WAYLAND_DISPLAY").is_none() {
+        eprintln!("skipped, as GTK has no display");
+        return;
+    }
+    gtk::test_synced(|| {
+        sourceview::init();
+        test();
+    });
+}

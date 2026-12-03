@@ -43,6 +43,14 @@ rustPlatform.buildRustPackage {
     gtksourceview5
     libspelling
   ];
+  # A launcher for desktops, and its icons.
+  postInstall = ''
+    install -Dm644 data/io.github.clayts.Craft.desktop -t $out/share/applications
+    install -Dm644 data/icons/scalable/apps/io.github.clayts.Craft.svg \
+      -t $out/share/icons/hicolor/scalable/apps
+    install -Dm644 data/icons/symbolic/apps/io.github.clayts.Craft-symbolic.svg \
+      -t $out/share/icons/hicolor/symbolic/apps
+  '';
   # Tests ask git what it ignores, as Craft does, which wants a home.
   nativeCheckInputs = [ git ];
   preCheck = ''

@@ -812,6 +812,7 @@ impl Window {
     fn about(&self) {
         let about = adw::AboutDialog::builder()
             .application_name("Craft")
+            .application_icon(crate::APP_ID)
             .version(env!("CARGO_PKG_VERSION"))
             .comments(env!("CARGO_PKG_DESCRIPTION"))
             .website(env!("CARGO_PKG_REPOSITORY"))

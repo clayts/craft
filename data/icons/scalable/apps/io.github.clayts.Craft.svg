@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Craft's icon: code on squared paper, as Craft can show it, in the colours
+     its theme gives code, with a chisel, for the craft of it. Colours are
+     GNOME's palette. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <defs>
+    <clipPath id="sheet">
+      <rect x="14" y="10" width="88" height="100" rx="8"/>
+    </clipPath>
+    <linearGradient id="steel" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#deddda"/>
+      <stop offset="0.5" stop-color="#9a9996"/>
+      <stop offset="1" stop-color="#5e5c64"/>
+    </linearGradient>
+    <linearGradient id="wood" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#cdab8f"/>
+      <stop offset="0.45" stop-color="#b5835a"/>
+      <stop offset="1" stop-color="#865e3c"/>
+    </linearGradient>
+  </defs>
+
+  <!-- The sheet, with its edge below. -->
+  <rect x="14" y="14" width="88" height="100" rx="8" fill="#9a9996"/>
+  <rect x="14" y="10" width="88" height="100" rx="8" fill="#ffffff"/>
+  <rect x="14.5" y="10.5" width="87" height="99" rx="7.5" fill="none" stroke="#000000" stroke-opacity="0.08"/>
+
+  <!-- Its squares. -->
+  <g clip-path="url(#sheet)" stroke="#99c1f1" stroke-width="1" opacity="0.6">
+    <path d="M22.5 10V110M30.5 10V110M38.5 10V110M46.5 10V110M54.5 10V110M62.5 10V110M70.5 10V110M78.5 10V110M86.5 10V110M94.5 10V110"/>
+    <path d="M14 18.5H102M14 26.5H102M14 34.5H102M14 42.5H102M14 50.5H102M14 58.5H102M14 66.5H102M14 74.5H102M14 82.5H102M14 90.5H102M14 98.5H102M14 106.5H102"/>
+  </g>
+
+  <!-- Its code, a line to every other row of squares. -->
+  <g stroke-linecap="round" stroke-width="5">
+    <path d="M26 22.5H34" stroke="#4e57ba"/>
+    <path d="M42 22.5H66" stroke="#1c71d8"/>
+    <path d="M34 38.5H50" stroke="#218787"/>
+    <path d="M58 38.5H82" stroke="#5e5c64"/>
+    <path d="M34 54.5H74" stroke="#986a44"/>
+    <path d="M42 70.5H58" stroke="#1c71d8"/>
+    <path d="M34 86.5H42" stroke="#5e5c64"/>
+    <path d="M26 102.5H34" stroke="#4e57ba"/>
+  </g>
+
+  <!-- The chisel, its blade on the sheet and its handle off it, with its
+       shadow. -->
+  <g clip-path="url(#sheet)">
+    <path d="M57 63L80 86" stroke="#241f31" stroke-width="13" opacity="0.15"/>
+  </g>
+  <g transform="translate(56 58) rotate(45)">
+    <!-- The blade, flared and bevelled at its edge. -->
+    <path d="M0 -7.5L32 -4.5V4.5L0 7.5Z" fill="url(#steel)"/>
+    <path d="M0 -7.5L8 -6.75L5 6.95L0 7.5Z" fill="#f6f5f4"/>
+    <path d="M0 -7.5L32 -4.5V4.5L0 7.5Z" fill="none" stroke="#5e5c64" stroke-width="1" stroke-linejoin="round"/>
+    <!-- The ferrule. -->
+    <rect x="32" y="-7.5" width="7" height="15" rx="1.5" fill="#77767b"/>
+    <path d="M33 -5.5H38" stroke="#c0bfbc" stroke-width="1.5" stroke-linecap="round"/>
+    <!-- The handle, rounded at its end. -->
+    <path d="M39 -8.5H84A8.5 8.5 0 0 1 84 8.5H39Z" fill="url(#wood)"/>
+    <path d="M42 -5H82" stroke="#deddda" stroke-width="1.5" stroke-linecap="round" opacity="0.5"/>
+  </g>
+</svg>

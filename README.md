@@ -14,9 +14,19 @@ and libspelling 0.1 or newer, with their development files:
 | Debian/Ubuntu | `libgtk-4-dev libadwaita-1-dev libgtksourceview-5-dev libspelling-1-dev` |
 | Arch          | `gtk4 libadwaita gtksourceview5 libspelling`                             |
 
-Then `cargo install --path .` installs it to `~/.cargo/bin`. With Nix, `nix run`
-runs it, `nix build` builds it into `./result`, and `nix develop` gives a shell
-for working on it, with language servers for its files.
+Then `cargo install --path .` installs it to `~/.cargo/bin`. To launch it from
+the desktop too, with its icon, as long as `~/.cargo/bin` is on the desktop's
+`PATH`:
+
+```sh
+install -Dm644 data/io.github.clayts.Craft.desktop -t ~/.local/share/applications
+install -Dm644 data/icons/scalable/apps/io.github.clayts.Craft.svg -t ~/.local/share/icons/hicolor/scalable/apps
+install -Dm644 data/icons/symbolic/apps/io.github.clayts.Craft-symbolic.svg -t ~/.local/share/icons/hicolor/symbolic/apps
+```
+
+With Nix, `nix run` runs it, `nix build` builds it into `./result`, with its
+launcher and icons, and `nix develop` gives a shell for working on it, with
+language servers for its files.
 
 ## Usage
 
@@ -60,6 +70,7 @@ optional:
 ```json
 {
   "dark": true,
+  "scheme": "solarized-light",
   "grid": true,
   "format_on_save": false,
   "signature_help": false,
@@ -74,11 +85,22 @@ optional:
   "theme": {
     "function, method": { "light": "#1c71d8", "dark": "#62a0ea" },
     "*.mutable": { "underline": true }
+  },
+  "underlines": {
+    "error": "#e01b24",
+    "warning": { "light": "#c64600", "dark": "#f8e45c" }
   }
 }
 ```
 
 - `dark` makes Craft dark, or with `false`, light, whatever the system's style.
+- `scheme` names the colour scheme that text is shown in, by its GtkSourceView
+  identifier, such as `Adwaita`, `classic`, `cobalt`, `kate`, `oblivion`,
+  `solarized-light` or `tango`, or of one added to
+  `~/.local/share/gtksourceview-5/styles`. A scheme with light and dark
+  variants shows whichever suits the style, as `Adwaita`, the default, does.
+  Otherwise `{ "light": "kate", "dark": "oblivion" }` names one for each
+  style, and a scheme left out is the default.
 - `grid` shows the text over a grid, as on squared paper.
 - `format_on_save`, on unless `false`, has the language server format a file
   as it is saved.
@@ -95,6 +117,10 @@ optional:
   share a style. A style can set `light` and `dark` colours, `bold`, `italic`,
   `underline` and `strikethrough`, each from the most specific rule that sets
   it, and of equally specific ones, the last.
+- `underlines` gives the colours that underline what servers find wrong: an
+  `error`, `warning`, `information` or `hint`. Each is a colour, as CSS writes
+  it, or `light` and `dark` ones, either of which may be left out. Errors and
+  warnings otherwise take their colours from the scheme's own, if it has any.
 
 ## Licence
 

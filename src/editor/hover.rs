@@ -634,8 +634,8 @@ fn correct(buffer: &gtk::TextBuffer, at: std::ops::Range<i32>, word: &str, corre
     buffer.end_user_action();
 }
 
-/// What is wrong, after the icon `icon`, in the colour of its underline, as
-/// its style class `class` gives it.
+/// What is wrong, after the icon `icon`, in the colour its style class
+/// `class` gives it.
 fn problem(icon: &str, class: &str, message: &str) -> gtk::Box {
     let icon = gtk::Image::builder()
         .icon_name(icon)

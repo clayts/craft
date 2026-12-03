@@ -115,13 +115,7 @@ mod imp {
                 .connect_modified_changed(crate::ui::calls(&*obj, super::Editor::notify_title));
             adw::StyleManager::default()
                 .bind_property("dark", &self.buffer, "style-scheme")
-                .transform_to(|_, dark: bool| {
-                    sourceview::StyleSchemeManager::default().scheme(if dark {
-                        "Adwaita-dark"
-                    } else {
-                        "Adwaita"
-                    })
-                })
+                .transform_to(|_, dark| crate::scheme::for_style(dark))
                 .sync_create()
                 .build();
 

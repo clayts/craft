@@ -1,5 +1,5 @@
-//! Bundles GNOME Builder's icons for kinds of files, from `data/icons`, into
-//! Craft as a `GResource`.
+//! Bundles Craft's icon and GNOME Builder's icons for kinds of files, from
+//! `data/icons`, into Craft as a `GResource`.
 
 use std::env;
 use std::path::PathBuf;

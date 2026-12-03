@@ -6,7 +6,6 @@ use std::collections::HashMap;
 use std::rc::{Rc, Weak};
 use std::time::Duration;
 
-use gtk::glib;
 use gtk::prelude::*;
 use lsp_types::request::Request;
 use lsp_types::{
@@ -46,9 +45,6 @@ pub struct Highlighter {
     /// The request under way, which only counts if it is the latest, as the
     /// server can drop the others.
     request: Latest,
-    /// Restyles the tokens as the style turns light or dark, the theme
-    /// having colors for each.
-    restyler: Option<glib::SignalHandlerId>,
 }
 
 /// Tokens as servers give them: five numbers each, for where the token is
@@ -123,12 +119,6 @@ impl Request for FullDelta {
 
 impl Highlighter {
     pub fn new(document: Weak<Document>) -> Self {
-        let weak = document.clone();
-        let restyler = adw::StyleManager::default().connect_dark_notify(move |_| {
-            if let Some(document) = weak.upgrade() {
-                document.highlighter().restyle(&document);
-            }
-        });
         Self {
             document,
             tokens: RefCell::default(),
@@ -138,7 +128,6 @@ impl Highlighter {
             edited: RefCell::default(),
             timer: Timer::default(),
             request: Latest::default(),
-            restyler: Some(restyler),
         }
     }
 
@@ -341,7 +330,7 @@ impl Highlighter {
     }
 
     /// Shows the tokens styled anew, as the style has turned light or dark.
-    fn restyle(&self, document: &Document) {
+    pub fn restyle(&self, document: &Document) {
         self.forget_tags(document.buffer());
         self.highlight(document);
     }
@@ -354,14 +343,6 @@ impl Highlighter {
         }
         self.kinds.take();
         self.shown.take();
-    }
-}
-
-impl Drop for Highlighter {
-    fn drop(&mut self) {
-        if let Some(restyler) = self.restyler.take() {
-            adw::StyleManager::default().disconnect(restyler);
-        }
     }
 }
 

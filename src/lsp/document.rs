@@ -7,7 +7,7 @@ use std::future::Future;
 use std::rc::{Rc, Weak};
 
 use gtk::prelude::*;
-use gtk::{gdk, gio, glib, pango};
+use gtk::{gio, glib, pango};
 use lsp_types::notification::{
     DidChangeTextDocument, DidCloseTextDocument, DidOpenTextDocument, DidSaveTextDocument,
 };
@@ -37,12 +37,7 @@ use super::position::Cursor;
 use super::semantic::Highlighter;
 use super::{Encoding, Shift, code, completion, markdown, severity, uri};
 use crate::editor::Editor;
-
-const ERROR: gdk::RGBA = gdk::RGBA::new(0.878, 0.106, 0.141, 1.0);
-const WARNING: gdk::RGBA = gdk::RGBA::new(0.898, 0.647, 0.039, 1.0);
-const INFORMATION: gdk::RGBA = gdk::RGBA::new(0.208, 0.518, 0.894, 1.0);
-/// Faint, in grey, which shows on light and dark backgrounds alike.
-const HINT: gdk::RGBA = gdk::RGBA::new(0.55, 0.55, 0.55, 0.9);
+use crate::scheme::Underlines;
 
 /// How many edits to remember for carrying diagnostics forward.
 const MAX_EDITS: usize = 1024;
@@ -62,6 +57,8 @@ pub struct Document {
     completion: completion::Provider,
     highlighter: Highlighter,
     handlers: Vec<glib::SignalHandlerId>,
+    /// Restyles the document as the style turns light or dark.
+    restyler: Option<glib::SignalHandlerId>,
     /// Whether the server has the document, which it lacks while starting.
     opened: Cell<bool>,
     version: Cell<i32>,
@@ -135,6 +132,12 @@ impl Document {
                 buffer.connect_local("undo", true, after(Self::release)),
                 buffer.connect_local("redo", true, after(Self::release)),
             ];
+            let weak = this.clone();
+            let restyler = adw::StyleManager::default().connect_dark_notify(move |_| {
+                if let Some(document) = weak.upgrade() {
+                    document.restyle();
+                }
+            });
             Self {
                 client: Rc::clone(client),
                 editor: editor.downgrade(),
@@ -145,6 +148,7 @@ impl Document {
                 completion: completion::Provider::new(this.clone()),
                 highlighter: Highlighter::new(this.clone()),
                 handlers,
+                restyler: Some(restyler),
                 opened: Cell::new(false),
                 version: Cell::new(0),
                 holds: Cell::new(0),
@@ -377,13 +381,8 @@ impl Document {
         let mut cursor = Cursor::new(self.buffer.upcast_ref(), self.client.encoding());
         let table = self.buffer.tag_table();
         let mut shown = self.diagnostics.borrow_mut();
+        let underlines = Underlines::current();
         for diagnostic in diagnostics {
-            let color = match severity(&diagnostic) {
-                DiagnosticSeverity::ERROR => ERROR,
-                DiagnosticSeverity::WARNING => WARNING,
-                DiagnosticSeverity::INFORMATION => INFORMATION,
-                _ => HINT,
-            };
             let range = shifts.iter().fold(diagnostic.range, |range, shift| {
                 Range::new(shift.apply(range.start), shift.apply(range.end))
             });
@@ -399,11 +398,21 @@ impl Document {
             }
             let tag = gtk::TextTag::builder()
                 .underline(pango::Underline::Error)
-                .underline_rgba(&color)
+                .underline_rgba(&underlines.of(severity(&diagnostic)))
                 .build();
             table.add(&tag);
             self.buffer.apply_tag(&tag, &start, &end);
             shown.push((tag, diagnostic));
+        }
+    }
+
+    /// Shows the tokens and the diagnostics' underlines styled anew, as the
+    /// style has turned light or dark.
+    fn restyle(&self) {
+        self.highlighter.restyle(self);
+        let underlines = Underlines::current();
+        for (tag, diagnostic) in self.diagnostics.borrow().iter() {
+            tag.set_underline_rgba(Some(&underlines.of(severity(diagnostic))));
         }
     }
 
@@ -835,6 +844,9 @@ impl Drop for Document {
     fn drop(&mut self) {
         for handler in self.handlers.drain(..) {
             self.buffer.disconnect(handler);
+        }
+        if let Some(restyler) = self.restyler.take() {
+            adw::StyleManager::default().disconnect(restyler);
         }
         self.view.completion().remove_provider(&self.completion);
         self.clear_diagnostics();

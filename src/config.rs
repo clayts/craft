@@ -6,8 +6,9 @@ use std::io;
 use std::path::Path;
 use std::sync::LazyLock;
 
-use gtk::glib;
+use gtk::{gdk, glib};
 use serde::Deserialize;
+use serde::de::{self, DeserializeOwned, Deserializer};
 use serde_json::value::RawValue;
 
 /// The configuration, and why `config.json` could not be used, if so.
@@ -42,6 +43,13 @@ pub struct Config {
     /// Whether typing a call shows the signature of what is called.
     #[serde(default = "yes")]
     pub signature_help: bool,
+    /// The colour scheme, by its `GtkSourceView` identifier: one whose
+    /// light and dark variants follow the style, or one for each.
+    pub scheme: Option<Shaded<String>>,
+    /// The colours that underline what servers find wrong, in place of the
+    /// scheme's.
+    #[serde(default)]
+    pub underlines: Underlines,
     /// The theme, in place of Craft's own, to be read as one.
     pub theme: Option<Box<RawValue>>,
     /// The command line to run a language's server with, or none to run
@@ -73,6 +81,69 @@ fn yes() -> bool {
     true
 }
 
+/// The colour of each kind of problem's underline, in light and dark, where
+/// set.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Underlines {
+    pub error: Option<Shaded<Color>>,
+    pub warning: Option<Shaded<Color>>,
+    pub information: Option<Shaded<Color>>,
+    pub hint: Option<Shaded<Color>>,
+}
+
+/// A setting given once for light and dark styles alike, or for each, as
+/// `{ "light": …, "dark": … }`, either of which may be left out.
+#[derive(Debug, PartialEq)]
+pub enum Shaded<T> {
+    One(T),
+    Each { light: Option<T>, dark: Option<T> },
+}
+
+impl<T> Shaded<T> {
+    /// What is set for the dark style, or else the light one.
+    pub fn get(&self, dark: bool) -> Option<&T> {
+        match self {
+            Self::One(value) => Some(value),
+            Self::Each { light, dark: shade } => if dark { shade } else { light }.as_ref(),
+        }
+    }
+}
+
+impl<'de, T: DeserializeOwned> Deserialize<'de> for Shaded<T> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Each<T> {
+            light: Option<T>,
+            dark: Option<T>,
+        }
+        // An object is one for each, as no value set once is one.
+        let value = serde_json::Value::deserialize(deserializer)?;
+        if value.is_object() {
+            let Each { light, dark } = Each::deserialize(value).map_err(de::Error::custom)?;
+            Ok(Self::Each { light, dark })
+        } else {
+            T::deserialize(value)
+                .map(Self::One)
+                .map_err(de::Error::custom)
+        }
+    }
+}
+
+/// A colour, as CSS writes it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Color(pub gdk::RGBA);
+
+impl<'de> Deserialize<'de> for Color {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        gdk::RGBA::parse(text.as_str())
+            .map(Self)
+            .map_err(|_| de::Error::custom(format!("“{text}” is not a color")))
+    }
+}
+
 /// What `settings` say for `section`, such as `css` or `css.lint`: a dotted
 /// path through them, or one key, as some write it. No section means all.
 pub fn section<'a>(
@@ -100,7 +171,8 @@ fn read(path: &Path) -> Result<Config, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Config, section};
+    use super::{Color, Config, Shaded, section};
+    use gtk::gdk;
 
     fn parse(json: &str) -> Result<Config, String> {
         serde_json::from_str(json).map_err(|err| err.to_string())
@@ -113,6 +185,8 @@ mod tests {
         assert!(config.theme.is_none());
         assert!(config.servers.is_empty());
         assert!(config.settings.is_empty());
+        assert_eq!(config.scheme, None);
+        assert_eq!(config.underlines.error, None);
         assert!(config.format_on_save);
         assert!(
             !parse(r#"{ "format_on_save": false }"#)
@@ -169,6 +243,50 @@ mod tests {
     }
 
     #[test]
+    fn reads_shaded_settings() {
+        let config = parse(
+            r##"{
+                "scheme": "solarized-light",
+                "underlines": {
+                    "error": "#ff0000",
+                    "warning": { "dark": "yellow" },
+                    "hint": { "light": "grey", "dark": "rgba(255, 255, 255, 0.5)" }
+                }
+            }"##,
+        )
+        .unwrap();
+        let scheme = config.scheme.unwrap();
+        assert_eq!(scheme, Shaded::One("solarized-light".to_owned()));
+        assert_eq!(scheme.get(true), scheme.get(false));
+        let color = |shaded: &Option<Shaded<Color>>, dark| {
+            shaded
+                .as_ref()
+                .unwrap()
+                .get(dark)
+                .map(|&Color(color)| color)
+        };
+        let rgba = |color| gdk::RGBA::parse(color).ok();
+        let underlines = config.underlines;
+        assert_eq!(color(&underlines.error, false), rgba("red"));
+        assert_eq!(color(&underlines.error, true), rgba("red"));
+        assert_eq!(color(&underlines.warning, false), None);
+        assert_eq!(color(&underlines.warning, true), rgba("yellow"));
+        assert_eq!(
+            color(&underlines.hint, true),
+            rgba("rgba(255, 255, 255, 0.5)")
+        );
+        assert_eq!(underlines.information, None);
+        let config = parse(r#"{ "scheme": { "light": "kate", "dark": "oblivion" } }"#).unwrap();
+        assert_eq!(
+            config.scheme.unwrap(),
+            Shaded::Each {
+                light: Some("kate".to_owned()),
+                dark: Some("oblivion".to_owned())
+            }
+        );
+    }
+
+    #[test]
     fn mistakes_are_explained() {
         assert!(
             parse(r#"{ "drak": true }"#)
@@ -176,5 +294,12 @@ mod tests {
                 .contains("unknown field `drak`")
         );
         assert!(parse(r#"{ "servers": { "python": "pylsp" } }"#).is_err());
+        let error = |json| parse(json).unwrap_err();
+        assert!(error(r#"{ "scheme": 1 }"#).contains("expected a string"));
+        assert!(error(r#"{ "scheme": { "lite": "kate" } }"#).contains("unknown field `lite`"));
+        assert!(
+            error(r#"{ "underlines": { "error": "rouge" } }"#).contains("“rouge” is not a color")
+        );
+        assert!(error(r#"{ "underlines": { "eror": "red" } }"#).contains("unknown field `eror`"));
     }
 }

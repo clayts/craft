@@ -282,16 +282,7 @@ mod tests {
     use lsp_types::{Position, Range, TextEdit};
 
     use super::{Encoding, apply_edits};
-
-    /// Runs `test` on GTK's thread, unless there is no display for GTK, as
-    /// in a build's sandbox.
-    fn with_gtk(test: impl FnOnce() + Send + std::panic::UnwindSafe + 'static) {
-        if std::env::var_os("DISPLAY").is_none() && std::env::var_os("WAYLAND_DISPLAY").is_none() {
-            eprintln!("skipped, as GTK has no display");
-            return;
-        }
-        gtk::test_synced(test);
-    }
+    use crate::ui::with_gtk;
 
     fn edit(start: (u32, u32), end: (u32, u32), text: &str) -> TextEdit {
         TextEdit::new(

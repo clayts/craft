@@ -14,6 +14,8 @@ use gtk::{gdk, pango};
 use serde::de::{self, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 
+use crate::config::Color;
+
 /// Craft's own theme.
 const DEFAULT: &str = include_str!("theme.json");
 
@@ -70,9 +72,6 @@ struct Style {
     underline: Option<bool>,
     strikethrough: Option<bool>,
 }
-
-#[derive(Clone, Copy, Debug)]
-struct Color(gdk::RGBA);
 
 /// How a kind of token looks, in light or dark, as far as the theme says.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -203,15 +202,6 @@ impl<'de> Visitor<'de> for Rules {
             }
         }
         Ok(Theme { rules })
-    }
-}
-
-impl<'de> Deserialize<'de> for Color {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let text = String::deserialize(deserializer)?;
-        gdk::RGBA::parse(text.as_str())
-            .map(Self)
-            .map_err(|_| de::Error::custom(format!("“{text}” is not a color")))
     }
 }
 
