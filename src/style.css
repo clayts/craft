@@ -1,0 +1,62 @@
+/* An editor being searched shows its selection, the selected match, as when
+   it has the focus, so that it stands out while the find bar has the focus. */
+textview.searched > text > selection {
+  background-color: alpha(@accent_bg_color, 0.3);
+}
+
+/* Hovers, their arrows included, are grey: a quarter of their text's
+   colour over their own, in light and dark style alike, with a popover's
+   shadow. Their text is a few pixels within, on their own colour, rounded to
+   fit, and scrolls to its edges, where shadows show that there is more. */
+popover.hover > contents,
+popover.hover > arrow {
+  background-color: @popover_bg_color;
+  background-image: linear-gradient(alpha(currentColor, 0.25), alpha(currentColor, 0.25));
+}
+
+popover.hover > contents {
+  padding: 2px;
+}
+
+popover.hover > contents > scrolledwindow {
+  background-color: @popover_bg_color;
+  border-radius: 13px;
+}
+
+popover.hover scrolledwindow.undershoot-top > undershoot.top {
+  box-shadow: none;
+  background: linear-gradient(to bottom, alpha(@popover_shade_color, 1.5), transparent 8px);
+}
+
+popover.hover scrolledwindow.undershoot-bottom > undershoot.bottom {
+  box-shadow: none;
+  background: linear-gradient(to top, alpha(@popover_shade_color, 1.5), transparent 8px);
+}
+
+/* The file tree's rows are closer together than a sidebar's usually are, as
+   there are more of them. */
+listview.navigation-sidebar > row {
+  min-height: 30px;
+}
+
+/* A file tree row's mark for what servers find wrong in its file, or in
+   files in its folder: a dot in the colour of the worst. */
+.problem-dot {
+  min-width: 6px;
+  min-height: 6px;
+  border-radius: 3px;
+  background-color: currentColor;
+}
+
+/* How many errors are found, on the Diagnostics button: a small pill in the
+   colour of errors, over the button's corner. */
+.badge {
+  font-size: 9px;
+  font-weight: bold;
+  min-width: 10px;
+  min-height: 12px;
+  padding: 0 2px;
+  border-radius: 6px;
+  background-color: @error_bg_color;
+  color: @error_fg_color;
+}

@@ -1,0 +1,90 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Icons for kinds of files, under the application's icon path, which GTK
+     looks in: GNOME Builder 50.0's, and for git's own, and its hammer, for
+     fixes; the Nix snowflake, from
+     NixOS's artwork; and, named craft-*, Seti's and Simple Icons', in one
+     colour, as COPYING says. -->
+<gresources>
+  <gresource prefix="/io/github/clayts/Craft/icons">
+    <file>scalable/mimetypes/application-x-php-symbolic.svg</file>
+    <file>scalable/mimetypes/builder-build-symbolic.svg</file>
+    <file>scalable/mimetypes/builder-vcs-git-symbolic.svg</file>
+    <file>scalable/mimetypes/craft-asciidoc-symbolic.svg</file>
+    <file>scalable/mimetypes/craft-astro-symbolic.svg</file>
+    <file>scalable/mimetypes/craft-bibtex-symbolic.svg</file>
+    <file>scalable/mimetypes/craft-c-sharp-symbolic.svg</file>
+    <file>scalable/mimetypes/craft-commonlisp-symbolic.svg</file>
+    <file>scalable/mimetypes/craft-csv-symbolic.svg</file>
+    <file>scalable/mimetypes/craft-cuda-symbolic.svg</file>
+    <file>scalable/mimetypes/craft-d-symbolic.svg</file>
+    <file>scalable/mimetypes/craft-dart-symbolic.svg</file>
+    <file>scalable/mimetypes/craft-desktop-symbolic.svg</file>
+    <file>scalable/mimetypes/craft-docker-symbolic.svg</file>
+    <file>scalable/mimetypes/craft-dotnet-symbolic.svg</file>
+    <file>scalable/mimetypes/craft-erb-symbolic.svg</file>
+    <file>scalable/mimetypes/craft-erlang-symbolic.svg</file>
+    <file>scalable/mimetypes/craft-fortran-symbolic.svg</file>
+    <file>scalable/mimetypes/craft-fsharp-symbolic.svg</file>
+    <file>scalable/mimetypes/craft-gdscript-symbolic.svg</file>
+    <file>scalable/mimetypes/craft-gradle-symbolic.svg</file>
+    <file>scalable/mimetypes/craft-gtkrc-symbolic.svg</file>
+    <file>scalable/mimetypes/craft-haskell-symbolic.svg</file>
+    <file>scalable/mimetypes/craft-haxe-symbolic.svg</file>
+    <file>scalable/mimetypes/craft-ini-symbolic.svg</file>
+    <file>scalable/mimetypes/craft-jade-symbolic.svg</file>
+    <file>scalable/mimetypes/craft-java-symbolic.svg</file>
+    <file>scalable/mimetypes/craft-js-erb-symbolic.svg</file>
+    <file>scalable/mimetypes/craft-json-symbolic.svg</file>
+    <file>scalable/mimetypes/craft-julia-symbolic.svg</file>
+    <file>scalable/mimetypes/craft-kotlin-symbolic.svg</file>
+    <file>scalable/mimetypes/craft-latex-symbolic.svg</file>
+    <file>scalable/mimetypes/craft-less-symbolic.svg</file>
+    <file>scalable/mimetypes/craft-lock-symbolic.svg</file>
+    <file>scalable/mimetypes/craft-logcat-symbolic.svg</file>
+    <file>scalable/mimetypes/craft-lua-symbolic.svg</file>
+    <file>scalable/mimetypes/craft-nsis-symbolic.svg</file>
+    <file>scalable/mimetypes/craft-objc-symbolic.svg</file>
+    <file>scalable/mimetypes/craft-ocaml-symbolic.svg</file>
+    <file>scalable/mimetypes/craft-pascal-symbolic.svg</file>
+    <file>scalable/mimetypes/craft-perl-symbolic.svg</file>
+    <file>scalable/mimetypes/craft-powershell-symbolic.svg</file>
+    <file>scalable/mimetypes/craft-prolog-symbolic.svg</file>
+    <file>scalable/mimetypes/craft-r-symbolic.svg</file>
+    <file>scalable/mimetypes/craft-react-symbolic.svg</file>
+    <file>scalable/mimetypes/craft-reasonml-symbolic.svg</file>
+    <file>scalable/mimetypes/craft-scala-symbolic.svg</file>
+    <file>scalable/mimetypes/craft-scilab-symbolic.svg</file>
+    <file>scalable/mimetypes/craft-scss-symbolic.svg</file>
+    <file>scalable/mimetypes/craft-solidity-symbolic.svg</file>
+    <file>scalable/mimetypes/craft-terraform-symbolic.svg</file>
+    <file>scalable/mimetypes/craft-todotxt-symbolic.svg</file>
+    <file>scalable/mimetypes/craft-toml-symbolic.svg</file>
+    <file>scalable/mimetypes/craft-typescript-symbolic.svg</file>
+    <file>scalable/mimetypes/craft-yaml-symbolic.svg</file>
+    <file>scalable/mimetypes/craft-zig-symbolic.svg</file>
+    <file>scalable/mimetypes/text-arduino-symbolic.svg</file>
+    <file>scalable/mimetypes/text-css-symbolic.svg</file>
+    <file>scalable/mimetypes/text-html-symbolic.svg</file>
+    <file>scalable/mimetypes/text-makefile-symbolic.svg</file>
+    <file>scalable/mimetypes/text-markdown-symbolic.svg</file>
+    <file>scalable/mimetypes/text-rust-symbolic.svg</file>
+    <file>scalable/mimetypes/text-sql-symbolic.svg</file>
+    <file>scalable/mimetypes/text-swift-symbolic.svg</file>
+    <file>scalable/mimetypes/text-x-authors-symbolic.svg</file>
+    <file>scalable/mimetypes/text-x-blueprint-symbolic.svg</file>
+    <file>scalable/mimetypes/text-x-c++src-symbolic.svg</file>
+    <file>scalable/mimetypes/text-x-changelog-symbolic.svg</file>
+    <file>scalable/mimetypes/text-x-chdr-symbolic.svg</file>
+    <file>scalable/mimetypes/text-x-copying-symbolic.svg</file>
+    <file>scalable/mimetypes/text-x-csrc-symbolic.svg</file>
+    <file>scalable/mimetypes/text-x-go-symbolic.svg</file>
+    <file>scalable/mimetypes/text-x-javascript-symbolic.svg</file>
+    <file>scalable/mimetypes/text-x-nix-symbolic.svg</file>
+    <file>scalable/mimetypes/text-x-python-symbolic.svg</file>
+    <file>scalable/mimetypes/text-x-readme-symbolic.svg</file>
+    <file>scalable/mimetypes/text-x-ruby-symbolic.svg</file>
+    <file>scalable/mimetypes/text-x-script-symbolic.svg</file>
+    <file>scalable/mimetypes/text-x-vala-symbolic.svg</file>
+    <file>scalable/mimetypes/text-xml-symbolic.svg</file>
+  </gresource>
+</gresources>

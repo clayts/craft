@@ -1,0 +1,106 @@
+# Craft
+
+A minimal code editor for GNOME, written in Rust with GTK 4, libadwaita,
+GtkSourceView and libspelling.
+
+## Building
+
+You need Rust 1.92 or newer, and GTK 4.14, libadwaita 1.7, GtkSourceView 5.12
+and libspelling 0.1 or newer, with their development files:
+
+| Distribution  | Packages                                                                 |
+| ------------- | ------------------------------------------------------------------------ |
+| Fedora        | `gtk4-devel libadwaita-devel gtksourceview5-devel libspelling-devel`     |
+| Debian/Ubuntu | `libgtk-4-dev libadwaita-1-dev libgtksourceview-5-dev libspelling-1-dev` |
+| Arch          | `gtk4 libadwaita gtksourceview5 libspelling`                             |
+
+Then `cargo install --path .` installs it to `~/.cargo/bin`. With Nix, `nix run`
+runs it, `nix build` builds it into `./result`, and `nix develop` gives a shell
+for working on it, with language servers for its files.
+
+## Usage
+
+```sh
+craft [FOLDER | FILE]...
+```
+
+Each folder opens as a project in a window of its own, and files as tabs in the
+last folder's window, or else in a new one.
+
+Language servers are found on the `PATH`, as direnv sets it for the project if
+it has an `.envrc`, so they can come from its development shell. The servers
+Craft looks for, and each language's identifier, are listed in
+[`src/lsp/mod.rs`](src/lsp/mod.rs). Spell checking uses the dictionaries Enchant
+finds, such as Hunspell's. Launch Terminal opens `xdg-terminal-exec`, if it is
+installed, or else the first common terminal found.
+
+A file whose first line ends in CRLF is saved with CRLF on every line. In
+regular expression replacements, `\0` stands for the whole match, `\1` for its
+first group, and so on.
+
+Shortcuts that no menu shows:
+
+| Shortcut                          | Action                   |
+| --------------------------------- | ------------------------ |
+| F9                                | Show or hide the sidebar |
+| Ctrl+N                            | New file                 |
+| Ctrl+W                            | Close tab                |
+| Ctrl+Q                            | Quit                     |
+| Ctrl+click                        | Go to definition         |
+| Ctrl+E                            | Find references          |
+| Ctrl+R                            | Rename symbol            |
+| Ctrl+G, Ctrl+Shift+G              | Next, previous match     |
+| Ctrl+C, Ctrl+X, with no selection | Copy, cut the line       |
+
+## Configuration
+
+Craft reads `~/.config/craft/config.json` as it starts. Every setting is
+optional:
+
+```json
+{
+  "dark": true,
+  "grid": true,
+  "format_on_save": false,
+  "signature_help": false,
+  "servers": {
+    "python": ["pylsp"],
+    "c": ["clangd", "--background-index"],
+    "markdown": null
+  },
+  "settings": {
+    "rust-analyzer": { "rust-analyzer": { "check": { "command": "clippy" } } }
+  },
+  "theme": {
+    "function, method": { "light": "#1c71d8", "dark": "#62a0ea" },
+    "*.mutable": { "underline": true }
+  }
+}
+```
+
+- `dark` makes Craft dark, or with `false`, light, whatever the system's style.
+- `grid` shows the text over a grid, as on squared paper.
+- `format_on_save`, on unless `false`, has the language server format a file
+  as it is saved.
+- `signature_help`, on unless `false`, shows what a call takes as you type its
+  arguments.
+- `servers` gives a language, by its identifier or GtkSourceView's, the command
+  line of its server, or `null` for none. Languages given the same command line
+  share a server.
+- `settings` gives a server, by its program's name, the settings its
+  documentation describes.
+- `theme` styles what servers pick out, in place of
+  [`src/theme.json`](src/theme.json). A selector is a token type, or `*` for
+  any, then any modifiers, each after a dot; several, separated by commas,
+  share a style. A style can set `light` and `dark` colours, `bold`, `italic`,
+  `underline` and `strikethrough`, each from the most specific rule that sets
+  it, and of equally specific ones, the last.
+
+## Licence
+
+Craft is under the GNU GPL, version 3 or later. Its file icons are GNOME
+Builder's, Seti's, Simple Icons' and NixOS's, under the licences in
+[`data/icons/COPYING`](data/icons/COPYING). To take Builder's newer icons, copy
+the `-symbolic.svg` files in its `data/icons/hicolor/scalable/mimetypes` to
+`data/icons/scalable/mimetypes`, and list new ones in
+`data/icons/icons.gresource.xml`.

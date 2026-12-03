@@ -1,0 +1,371 @@
+//! The sidebar's page of what language servers find wrong, listed under each
+//! file in the order it comes. Its button counts the errors.
+
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, HashMap};
+
+use adw::prelude::*;
+use gtk::{gio, glib, pango};
+use lsp_types::{Diagnostic, DiagnosticSeverity, Range};
+
+use crate::lsp::{self, Encoding};
+use crate::sidebar::listing::{self, list_item};
+use crate::ui::menu_on_click;
+use crate::window::Window;
+
+/// The most lines of a problem's message that its row shows, the rest left to
+/// its tooltip.
+const PROBLEM_LINES: i32 = 6;
+
+/// The most characters of a message that a row lays out, as many more than
+/// its lines show would be slow to.
+const MESSAGE_CHARS: usize = 1000;
+
+/// The most characters of a message that its tooltip shows.
+const TOOLTIP_CHARS: usize = 10_000;
+
+/// What a server finds wrong, and where, in the server's encoding.
+#[derive(Clone, PartialEq)]
+struct Problem {
+    severity: DiagnosticSeverity,
+    range: Range,
+    message: String,
+    /// What found it, such as a compiler, and its code for what it found.
+    source: Option<String>,
+    encoding: Encoding,
+}
+
+type Row = listing::Row<Problem>;
+
+/// What each server finds wrong in a file, by the server's name.
+type Found = BTreeMap<String, Vec<Problem>>;
+
+pub struct Diagnostics {
+    /// The page: the problems, or that there are none.
+    widget: gtk::Stack,
+    rows: gio::ListStore,
+    /// What is found wrong in each file, by the file's URI.
+    files: RefCell<BTreeMap<String, Found>>,
+    /// How many errors are found, in all.
+    errors: Cell<usize>,
+}
+
+impl Default for Diagnostics {
+    fn default() -> Self {
+        let rows = gio::ListStore::new::<glib::BoxedAnyObject>();
+        let list = listing::view(&rows, &factory());
+        list.connect_activate(go_to);
+        let copy = gio::SimpleAction::new("copy", Some(glib::VariantTy::STRING));
+        copy.connect_activate(glib::clone!(
+            #[weak]
+            list,
+            move |_, text| {
+                if let Some(text) = text.and_then(glib::Variant::str) {
+                    list.clipboard().set_text(text);
+                }
+            }
+        ));
+        let actions = gio::SimpleActionGroup::new();
+        actions.add_action(&copy);
+        list.insert_action_group("problems", Some(&actions));
+        let none = adw::StatusPage::builder()
+            .title("No Problems")
+            .icon_name("emoji-people-symbolic")
+            .css_classes(["compact"])
+            .build();
+        let widget = gtk::Stack::new();
+        widget.add_named(&none, Some("none"));
+        widget.add_named(
+            &gtk::ScrolledWindow::builder()
+                .hscrollbar_policy(gtk::PolicyType::Never)
+                .child(&list)
+                .build(),
+            Some("problems"),
+        );
+        Self {
+            widget,
+            rows,
+            files: RefCell::default(),
+            errors: Cell::new(0),
+        }
+    }
+}
+
+impl Diagnostics {
+    pub fn widget(&self) -> &gtk::Stack {
+        &self.widget
+    }
+
+    /// How many errors are found, in all.
+    pub fn errors(&self) -> usize {
+        self.errors.get()
+    }
+
+    /// Lists what `server` finds wrong in `file` now, its positions in
+    /// `encoding`, in place of what it found before, and says whether that
+    /// differs.
+    pub fn update(
+        &self,
+        server: &str,
+        file: &gio::File,
+        diagnostics: &[Diagnostic],
+        encoding: Encoding,
+    ) -> bool {
+        let problems: Vec<Problem> = (diagnostics.iter())
+            .map(|diagnostic| Problem {
+                severity: lsp::severity(diagnostic),
+                range: diagnostic.range,
+                message: diagnostic.message.clone(),
+                source: source(diagnostic),
+                encoding,
+            })
+            .collect();
+        let uri = file.uri().to_string();
+        let mut files = self.files.borrow_mut();
+        let before = (files.get(&uri)).and_then(|found| found.get(server));
+        if before.map_or(&[][..], Vec::as_slice) == problems.as_slice() {
+            // Servers often say the same again.
+            return false;
+        }
+        let errors = |problems: &[Problem]| {
+            (problems.iter())
+                .filter(|problem| problem.severity == DiagnosticSeverity::ERROR)
+                .count()
+        };
+        let gone = before.map_or(0, |before| errors(before));
+        self.errors
+            .set(self.errors.get() - gone + errors(&problems));
+        let index: usize = files
+            .range(..uri.clone())
+            .map(|(_, found)| rows_of(found))
+            .sum();
+        let removed = files.get(&uri).map_or(0, rows_of);
+        let found = files.entry(uri.clone()).or_default();
+        if problems.is_empty() {
+            found.remove(server);
+        } else {
+            found.insert(server.to_owned(), problems);
+        }
+        let added = rows(file, found);
+        if found.is_empty() {
+            files.remove(&uri);
+        }
+        drop(files);
+        let at = |count: usize| u32::try_from(count).unwrap_or(u32::MAX);
+        self.rows.splice(at(index), at(removed), &added);
+        self.refresh();
+        true
+    }
+
+    /// How bad the worst error or warning found in each file is, by its URI,
+    /// for those with any.
+    pub fn worst(&self) -> HashMap<String, DiagnosticSeverity> {
+        (self.files.borrow().iter())
+            .filter_map(|(uri, found)| {
+                let worst = (found.values().flatten())
+                    .map(|problem| problem.severity)
+                    .filter(|&severity| severity <= DiagnosticSeverity::WARNING)
+                    .min()?;
+                Some((uri.clone(), worst))
+            })
+            .collect()
+    }
+
+    /// Shows the problems, if there are any.
+    fn refresh(&self) {
+        let none = self.rows.n_items() == 0;
+        self.widget
+            .set_visible_child_name(if none { "none" } else { "problems" });
+    }
+}
+
+/// How many rows `found` takes: a file's own and one for each problem, or
+/// none.
+fn rows_of(found: &Found) -> usize {
+    match found.values().map(Vec::len).sum() {
+        0 => 0,
+        count => count + 1,
+    }
+}
+
+/// The rows for what is `found` wrong in `file`: the file's own, then each
+/// problem, in the order they come in the file, or none.
+fn rows(file: &gio::File, found: &Found) -> Vec<glib::BoxedAnyObject> {
+    let mut problems: Vec<Problem> = found.values().flatten().cloned().collect();
+    problems.sort_by_key(|problem| problem.range.start);
+    listing::rows(file, problems)
+}
+
+/// What found `diagnostic`, and its code for it, where the server says.
+fn source(diagnostic: &Diagnostic) -> Option<String> {
+    let code = diagnostic.code.as_ref().map(|code| match code {
+        lsp_types::NumberOrString::Number(number) => number.to_string(),
+        lsp_types::NumberOrString::String(text) => text.clone(),
+    });
+    match (diagnostic.source.clone(), code) {
+        (Some(source), Some(code)) => Some(format!("{source} {code}")),
+        (text, None) | (None, text) => text,
+    }
+}
+
+/// The icon for how bad a problem is, and its style class, for its colour:
+/// a hint's is dimmed, as its underline is faint.
+pub fn severity_icon(severity: DiagnosticSeverity) -> (&'static str, &'static str) {
+    match severity {
+        DiagnosticSeverity::ERROR => ("dialog-error-symbolic", "error"),
+        DiagnosticSeverity::WARNING => ("dialog-warning-symbolic", "warning"),
+        DiagnosticSeverity::HINT => ("dialog-information-symbolic", "dim-label"),
+        _ => ("dialog-information-symbolic", "accent"),
+    }
+}
+
+/// Rows for files, with their names and how many problems they have, and for
+/// problems, with an icon for how bad each is, what it is, and under that,
+/// where it is and what found it. Each has a menu to copy a problem's message
+/// or a file's path.
+fn factory() -> gtk::SignalListItemFactory {
+    let factory = gtk::SignalListItemFactory::new();
+    factory.connect_setup(|_, item| {
+        let icon = gtk::Image::builder()
+            .valign(gtk::Align::Start)
+            .margin_top(2)
+            .build();
+        let text = gtk::Label::builder().xalign(0.0).build();
+        let detail = gtk::Label::builder()
+            .xalign(0.0)
+            .ellipsize(pango::EllipsizeMode::End)
+            .css_classes(["caption", "dim-label", "numeric"])
+            .build();
+        let column = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(2)
+            .hexpand(true)
+            .build();
+        column.append(&text);
+        column.append(&detail);
+        let count = gtk::Label::builder()
+            .css_classes(["dim-label", "numeric"])
+            .build();
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        row.append(&icon);
+        row.append(&column);
+        row.append(&count);
+        let item = list_item(item);
+        row.add_controller(menu_on_click(glib::clone!(
+            #[weak]
+            item,
+            #[upgrade_or]
+            None,
+            move |_| menu(&item)
+        )));
+        item.set_child(Some(&row));
+    });
+    factory.connect_bind(|_, item| {
+        let item = list_item(item);
+        let row = item.child().expect("rows are set up");
+        let icon: gtk::Image = row.first_child().and_downcast().expect("rows have icons");
+        let column = icon.next_sibling().expect("and columns");
+        let text: gtk::Label = column.first_child().and_downcast().expect("of text");
+        let detail: gtk::Label = column.last_child().and_downcast().expect("and details");
+        let count: gtk::Label = row.last_child().and_downcast().expect("and counts");
+        let object = item.item().and_downcast::<glib::BoxedAnyObject>();
+        match &*object.expect("the list holds rows").borrow::<Row>() {
+            Row::File {
+                file,
+                count: problems,
+            } => {
+                let root =
+                    (row.root().and_downcast::<Window>()).and_then(|window| window.project());
+                row.set_margin_top(0);
+                row.set_margin_bottom(0);
+                icon.set_visible(false);
+                text.set_wrap(false);
+                text.set_lines(-1);
+                text.set_ellipsize(pango::EllipsizeMode::End);
+                text.set_markup(&listing::heading(root.as_ref(), file));
+                text.set_tooltip_text(None);
+                detail.set_visible(false);
+                count.set_label(&problems.to_string());
+                count.set_visible(true);
+            }
+            Row::Found { found: problem, .. } => {
+                let (name, class) = severity_icon(problem.severity);
+                row.set_margin_top(6);
+                row.set_margin_bottom(6);
+                icon.set_icon_name(Some(name));
+                icon.set_css_classes(&[class]);
+                icon.set_visible(true);
+                text.set_wrap(true);
+                text.set_wrap_mode(pango::WrapMode::WordChar);
+                // Cut short past so many lines, which Pango counts by
+                // paragraph, so the message's lines are made to flow as one.
+                text.set_lines(PROBLEM_LINES);
+                text.set_ellipsize(pango::EllipsizeMode::End);
+                // Only as much as can show, as a long message is slow to lay
+                // out, and all of it, up to a point, in the tooltip.
+                let flowing: String = (problem.message.split_whitespace())
+                    .flat_map(|word| [" ", word])
+                    .skip(1)
+                    .flat_map(str::chars)
+                    .take(MESSAGE_CHARS)
+                    .collect();
+                text.set_label(&flowing);
+                let whole: String = problem.message.chars().take(TOOLTIP_CHARS).collect();
+                text.set_tooltip_text(Some(&whole));
+                let start = problem.range.start;
+                let place = format!("{}:{}", start.line + 1, start.character + 1);
+                detail.set_label(&match &problem.source {
+                    Some(source) => format!("{place} · {source}"),
+                    None => place,
+                });
+                detail.set_visible(true);
+                count.set_visible(false);
+            }
+        }
+    });
+    factory
+}
+
+/// The menu of `item`'s row, to copy its problem's message or its file's path.
+fn menu(item: &gtk::ListItem) -> Option<gio::Menu> {
+    let object = item.item().and_downcast::<glib::BoxedAnyObject>()?;
+    let (label, text) = match &*object.borrow::<Row>() {
+        Row::File { file, .. } => ("_Copy Path", file.parse_name().into()),
+        Row::Found { found, .. } => ("_Copy", found.message.clone()),
+    };
+    let copy = gio::MenuItem::new(Some(label), None);
+    copy.set_action_and_target_value(Some("problems.copy"), Some(&text.to_variant()));
+    let menu = gio::Menu::new();
+    menu.append_item(&copy);
+    Some(menu)
+}
+
+/// Shows what the row at `position` of `list` is about: a problem, selected
+/// in its file, or a file, opening each in a tab if need be.
+fn go_to(list: &gtk::ListView, position: u32) {
+    let Some(window) = list.root().and_downcast::<Window>() else {
+        return;
+    };
+    let Some(object) = (list.model())
+        .and_then(|model| model.item(position))
+        .and_downcast::<glib::BoxedAnyObject>()
+    else {
+        return;
+    };
+    let (file, problem) = match &*object.borrow::<Row>() {
+        Row::File { file, .. } => (file.clone(), None),
+        Row::Found { file, found } => (file.clone(), Some(found.clone())),
+    };
+    glib::spawn_future_local(async move {
+        let Some(editor) = Window::visit(&window.downgrade(), file).await else {
+            return;
+        };
+        if let Some(problem) = problem {
+            let buffer = editor.buffer();
+            let start = problem.encoding.iter_at(&buffer, problem.range.start);
+            let end = problem.encoding.iter_at(&buffer, problem.range.end);
+            editor.reveal(&start, &end);
+        }
+        editor.grab_focus();
+    });
+}

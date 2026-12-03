@@ -1,0 +1,319 @@
+//! The find page's symbol mode: a symbol picked by clicking it in the
+//! editor, whose references, as its language server finds them, the page
+//! lists in place of matches, and which Replace renames.
+
+use std::collections::{BTreeMap, HashMap};
+use std::path::PathBuf;
+
+use adw::prelude::*;
+use adw::subclass::prelude::*;
+use gtk::{gio, glib};
+use lsp_types::Location;
+use sourceview::prelude::*;
+
+use super::scan::Hit;
+use super::{Search, show_error};
+use crate::editor::Editor;
+use crate::lsp::Encoding;
+use crate::sidebar::listing;
+
+/// A symbol whose references the page lists in place of matches, picked by
+/// clicking it in an editor.
+pub(super) struct Symbol {
+    pub(super) editor: glib::WeakRef<Editor>,
+    /// Where it starts, which keeps to it as the text changes.
+    pub(super) mark: gtk::TextMark,
+    pub(super) name: String,
+    /// What the find field had, and whether All was ticked, to have again as
+    /// the symbol goes.
+    pub(super) text: glib::GString,
+    pub(super) all: bool,
+}
+
+impl Drop for Symbol {
+    fn drop(&mut self) {
+        if let Some(buffer) = self.mark.buffer() {
+            buffer.delete_mark(&self.mark);
+        }
+    }
+}
+
+impl Search {
+    /// Whether a symbol is picked, whose references are listed.
+    pub(super) fn has_symbol(&self) -> bool {
+        self.imp().symbol.borrow().is_some()
+    }
+
+    /// Starts picking a symbol, as the button is pressed, or lets the symbol
+    /// go, or stops picking one, as it is let go.
+    pub(super) fn toggle_picking(&self) {
+        let imp = self.imp();
+        if imp.pick.is_active() {
+            imp.note.set("Click a symbol in the editor");
+            self.set_picking(true);
+        } else {
+            self.drop_symbol();
+        }
+    }
+
+    /// Has a click in the editor pick the symbol there, or not, the pointer
+    /// showing which.
+    pub(super) fn set_picking(&self, picking: bool) {
+        let imp = self.imp();
+        imp.picking.set(picking);
+        if let Some(target) = &*imp.target.borrow() {
+            show_picking(target.editor.view().upcast_ref(), picking);
+        }
+        self.refresh();
+    }
+
+    /// Picks the symbol at `iter`, clicked in `editor`, as its server says
+    /// what it is and where it starts, or says that there is none there.
+    pub(super) fn pick(&self, editor: &Editor, iter: &gtk::TextIter) {
+        let imp = self.imp();
+        let Some(document) = editor.document() else {
+            imp.note.set("No language server for this file");
+            self.refresh();
+            return;
+        };
+        let prepare = document.prepare_rename(iter);
+        let encoding = document.encoding();
+        let (search, editor) = (self.downgrade(), editor.downgrade());
+        imp.looking.set(true);
+        self.refresh();
+        imp.lookup.run(async move {
+            let picked = prepare.await;
+            let (Some(search), Some(editor)) = (search.upgrade(), editor.upgrade()) else {
+                return;
+            };
+            let imp = search.imp();
+            imp.looking.set(false);
+            if let Some((range, name)) = picked {
+                let start = encoding.iter_at(&editor.buffer(), range.start);
+                search.take_symbol(&editor, &start, name);
+            } else {
+                imp.note.set("No symbol there to find: click another");
+                search.refresh();
+            }
+        });
+    }
+
+    /// Lists the references of the symbol `name`, starting at `start` in
+    /// `editor`, in place of matches. All is ticked, as Replace renames it
+    /// everywhere, and the field shows it, for what is found, until it goes.
+    pub(super) fn take_symbol(&self, editor: &Editor, start: &gtk::TextIter, name: String) {
+        let imp = self.imp();
+        self.set_picking(false);
+        let (text, all) = (imp.entry.text(), imp.all.is_active());
+        // Nothing to highlight in the text, as references are not matches.
+        imp.settings.set_search_text(None);
+        self.stop();
+        show_error(&imp.entry, None);
+        imp.entry.set_text(&name);
+        imp.symbol.replace(Some(Symbol {
+            editor: editor.downgrade(),
+            mark: editor.buffer().create_mark(None, start, true),
+            name,
+            text,
+            all,
+        }));
+        imp.entry.set_sensitive(false);
+        imp.options.set_sensitive(false);
+        imp.all.set_active(true);
+        imp.all.set_sensitive(false);
+        self.find_references();
+        // To type its new name.
+        imp.replacement.grab_focus();
+        imp.replacement.select_region(0, -1);
+    }
+
+    /// Lets the symbol go, finding what the field had again, and stops
+    /// picking one.
+    pub(super) fn drop_symbol(&self) {
+        let imp = self.imp();
+        imp.lookup.cancel();
+        imp.looking.set(false);
+        self.set_picking(false);
+        let Some(symbol) = imp.symbol.take() else {
+            return;
+        };
+        imp.entry.set_sensitive(true);
+        imp.options.set_sensitive(true);
+        imp.all.set_sensitive(true);
+        imp.all.set_active(symbol.all);
+        imp.entry.set_text(&symbol.text);
+        drop(symbol);
+        if !self.update() {
+            self.rescan();
+        }
+    }
+
+    /// Lists the symbol's references, as its server finds them, with their
+    /// lines' text, or lets it go, should its tab have closed.
+    pub(super) fn find_references(&self) {
+        let imp = self.imp();
+        let lookup = {
+            let symbol = imp.symbol.borrow();
+            let Some(symbol) = symbol.as_ref() else {
+                return;
+            };
+            symbol.editor.upgrade().map(|editor| {
+                (editor.document()).map(|document| {
+                    let at = editor.buffer().iter_at_mark(&symbol.mark);
+                    (document.references(&at), document.encoding())
+                })
+            })
+        };
+        let (Some(lookup), Some(window)) = (lookup, self.window()) else {
+            imp.pick.set_active(false);
+            return;
+        };
+        let Some((request, encoding)) = lookup else {
+            imp.lookup.cancel();
+            imp.looking.set(false);
+            self.splice(0, self.results().n_items(), &[]);
+            return;
+        };
+        imp.looking.set(true);
+        self.refresh();
+        let (search, window) = (self.downgrade(), window.downgrade());
+        imp.lookup.run(async move {
+            let found = request.await.unwrap_or_default();
+            let Some(lines) = window
+                .upgrade()
+                .map(|window| crate::window::references::lines(&window, &found))
+            else {
+                return;
+            };
+            let lines = lines.await;
+            let Some(search) = search.upgrade() else {
+                return;
+            };
+            search.imp().looking.set(false);
+            let rows = reference_rows(found, &lines, encoding);
+            search.splice(0, search.results().n_items(), &rows);
+        });
+    }
+
+    /// Renames the symbol to what Replace says, everywhere, as its server
+    /// does, then lists its references anew.
+    pub(super) fn rename_symbol(&self) {
+        let imp = self.imp();
+        let name = imp.replacement.text().trim().to_owned();
+        let picked = (imp.symbol.borrow().as_ref()).and_then(|symbol| {
+            Some((
+                symbol.editor.upgrade()?,
+                symbol.mark.clone(),
+                symbol.name.clone(),
+            ))
+        });
+        let Some((editor, mark, old)) = picked else {
+            return;
+        };
+        if name.is_empty() || name == old || imp.renaming.get() {
+            return;
+        }
+        let renaming =
+            crate::window::rename::rename_at(&editor, &editor.buffer().iter_at_mark(&mark), &name);
+        imp.renaming.set(true);
+        self.refresh();
+        let search = self.downgrade();
+        // Not cut short, as stopping halfway would rename it only in some
+        // files.
+        glib::spawn_future_local(async move {
+            let renamed = renaming.await;
+            let Some(search) = search.upgrade() else {
+                return;
+            };
+            let imp = search.imp();
+            imp.renaming.set(false);
+            // Unless it has since gone.
+            let still = if let Some(symbol) =
+                (imp.symbol.borrow_mut().as_mut()).filter(|symbol| symbol.mark == mark)
+            {
+                if renamed {
+                    symbol.name.clone_from(&name);
+                }
+                true
+            } else {
+                false
+            };
+            if !still {
+                search.refresh();
+                return;
+            }
+            if renamed {
+                imp.entry.set_text(&name);
+            }
+            search.find_references();
+        });
+    }
+
+    /// Shows how the search for the symbol `name`'s references stands: how
+    /// many there are, which is selected, and whether Replace can rename it.
+    pub(super) fn refresh_symbol(&self, name: &str) {
+        let imp = self.imp();
+        let (references, files) = imp.counts.get();
+        let new = imp.replacement.text();
+        let new = new.trim();
+        show_error(&imp.replacement, None);
+        let busy = imp.looking.get() || imp.renaming.get();
+        imp.replace
+            .set_sensitive(!busy && references > 0 && !new.is_empty() && new != name);
+        let label = match (references, files) {
+            _ if imp.renaming.get() => "Renaming…".to_owned(),
+            _ if imp.looking.get() => "Finding references…".to_owned(),
+            (0, _) => "No references".to_owned(),
+            _ => match self.selected() {
+                Some(selected) => format!("{selected} of {references}"),
+                None if references == 1 => "1 reference".to_owned(),
+                None if files > 1 => format!("{references} references in {files} files"),
+                None => format!("{references} references"),
+            },
+        };
+        imp.status.set_label(&label);
+    }
+}
+
+/// The rows listing the references `found`, their positions in `encoding`,
+/// with their lines' text from `lines`: under each file's own, in the order
+/// of the files' paths, and in each, in the order they come in it.
+fn reference_rows(
+    found: Vec<Location>,
+    lines: &HashMap<(String, u32), String>,
+    encoding: Encoding,
+) -> Vec<glib::BoxedAnyObject> {
+    let mut files: BTreeMap<(Option<PathBuf>, String), Vec<Hit>> = BTreeMap::new();
+    for location in found {
+        let (start, end) = (location.range.start, location.range.end);
+        let uri = location.uri.as_str().to_owned();
+        let line = (lines.get(&(uri.clone(), start.line))).map_or("", String::as_str);
+        let from = encoding.byte_index(line, start.character);
+        let to = if end.line == start.line {
+            encoding.byte_index(line, end.character)
+        } else {
+            line.len()
+        };
+        let path = gio::File::for_uri(&uri).path();
+        (files.entry((path, uri)).or_default()).push(Hit::on_line(start.line, line, from, to));
+    }
+    (files.into_iter())
+        .flat_map(|((_, uri), mut hits)| {
+            hits.sort_by_key(|hit| (hit.start, hit.end));
+            hits.dedup();
+            listing::rows(&gio::File::for_uri(&uri), hits)
+        })
+        .collect()
+}
+
+/// Shows the pointer over `view` as a crosshair, while `picking`, or else
+/// as the text's, unless the view has it otherwise, as while typing.
+pub(super) fn show_picking(view: &gtk::Widget, picking: bool) {
+    let shown = view.cursor().and_then(|cursor| cursor.name());
+    let crosshair = shown.as_deref() == Some("crosshair");
+    if picking && !crosshair {
+        view.set_cursor_from_name(Some("crosshair"));
+    } else if !picking && crosshair {
+        view.set_cursor_from_name(Some("text"));
+    }
+}

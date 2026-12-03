@@ -1,0 +1,1101 @@
+//! A project window: the sidebar beside tabbed editors, under a header bar.
+
+pub mod edits;
+pub mod goto;
+pub mod notices;
+pub mod quick_open;
+pub mod recent;
+pub mod references;
+pub mod rename;
+
+use adw::prelude::*;
+use adw::subclass::prelude::*;
+use futures_util::FutureExt;
+use futures_util::future::{LocalBoxFuture, OptionFuture};
+use gtk::{gio, glib};
+use lsp_types::{Diagnostic, WorkspaceEdit};
+
+use self::notices::Notices;
+use crate::editor::Editor;
+use crate::lsp::{self, Encoding, Origin};
+use crate::sidebar::file_tree;
+use crate::sidebar::{self, Sidebar};
+use crate::ui::{display_name, location};
+
+mod imp {
+    use std::cell::{Cell, OnceCell, RefCell};
+
+    use adw::prelude::*;
+    use adw::subclass::prelude::*;
+    use gtk::{gio, glib};
+
+    use super::notices::Notices;
+    use super::{ACTIONS, Listener, editor, main_menu, recent, shortcuts};
+    use crate::editor::Editor;
+    use crate::lsp;
+    use crate::sidebar::Sidebar;
+    use crate::sidebar::diagnostics::Diagnostics;
+    use crate::sidebar::file_tree::Marks;
+    use crate::sidebar::search::Search;
+    use crate::ui::calls;
+
+    #[derive(Default)]
+    pub struct Window {
+        pub(super) project: RefCell<Option<gio::File>>,
+        pub(super) toasts: adw::ToastOverlay,
+        /// The file tree, finding and replacing, and what is found wrong.
+        pub(super) sidebar: OnceCell<Sidebar>,
+        /// The file tree's marks for what servers find wrong.
+        pub(super) marks: RefCell<Marks>,
+        /// Whether redoing the marks is scheduled, once for a burst of
+        /// diagnostics.
+        pub(super) remarking: Cell<bool>,
+        pub(super) search: Search,
+        /// The selected tab's name and folder, or the window's title.
+        pub(super) title: adw::WindowTitle,
+        pub(super) stack: gtk::Stack,
+        pub(super) tabs: adw::TabView,
+        pub(super) servers: lsp::Servers,
+        pub(super) diagnostics: Diagnostics,
+    }
+
+    #[glib::object_subclass]
+    impl ObjectSubclass for Window {
+        const NAME: &'static str = "CraftWindow";
+        type Type = super::Window;
+        type ParentType = adw::ApplicationWindow;
+
+        fn class_init(klass: &mut Self::Class) {
+            for &(name, activate, _) in ACTIONS {
+                klass.install_action(name, None, move |win, _, _| activate(win));
+            }
+            klass.install_property_action("win.fullscreen", "fullscreened");
+            for (name, accel) in shortcuts() {
+                let (key, modifiers) = gtk::accelerator_parse(accel).expect("shortcuts parse");
+                klass.add_binding_action(key, modifiers, name);
+            }
+        }
+    }
+
+    impl ObjectImpl for Window {
+        fn constructed(&self) {
+            self.parent_constructed();
+            let obj = self.obj();
+            obj.set_title(Some("Craft"));
+            obj.set_default_size(1000, 700);
+
+            self.stack.add_named(&self.welcome(), Some("welcome"));
+            // The tab bar shows only while there are several tabs, as in
+            // GNOME's text editor.
+            let tab_bar = adw::TabBar::builder()
+                .view(&self.tabs)
+                .css_classes(["inline"])
+                .build();
+            self.tabs.set_vexpand(true);
+            let tabs = gtk::Box::new(gtk::Orientation::Vertical, 0);
+            tabs.append(&tab_bar);
+            tabs.append(&self.tabs);
+            self.stack.add_named(&tabs, Some("tabs"));
+
+            // The header bar is over the tabs alone, the sidebar taking the
+            // window's whole height beside them.
+            let content = adw::ToolbarView::builder().content(&self.stack).build();
+            let sidebar = Sidebar::new(
+                &*obj,
+                &content,
+                &self.search,
+                self.diagnostics.widget(),
+                glib::clone!(
+                    #[weak]
+                    obj,
+                    move |page| obj.choose_page(page)
+                ),
+            );
+            content.add_top_bar(&self.header(sidebar.buttons()));
+            self.toasts.set_child(Some(sidebar.widget()));
+            self.sidebar
+                .set(sidebar)
+                .unwrap_or_else(|_| unreachable!("the sidebar is made once"));
+            obj.set_content(Some(&self.toasts));
+
+            self.connect_tabs();
+            let notices = Notices::new(&self.toasts);
+            for error in crate::take_config_errors() {
+                notices.failed("config.json", &error);
+            }
+            self.servers.listen(Listener {
+                window: obj.downgrade(),
+                notices,
+            });
+            obj.update_state();
+            obj.update_title();
+        }
+
+        fn dispose(&self) {
+            self.servers.shutdown();
+        }
+    }
+
+    impl Window {
+        /// The page shown while nothing is open, offering to open a folder,
+        /// or one opened lately.
+        fn welcome(&self) -> adw::StatusPage {
+            let obj = self.obj();
+            let open = gtk::Button::builder()
+                .label("_Open Folder…")
+                .use_underline(true)
+                .action_name("win.open-folder")
+                .halign(gtk::Align::Center)
+                .css_classes(["pill", "suggested-action"])
+                .build();
+            let recent = recent::list(glib::clone!(
+                #[weak]
+                obj,
+                move |folder| obj.set_project(&folder)
+            ));
+            let choices = gtk::Box::new(gtk::Orientation::Vertical, 24);
+            choices.append(&open);
+            choices.append(
+                &adw::Clamp::builder()
+                    .maximum_size(400)
+                    .child(&recent)
+                    .build(),
+            );
+            adw::StatusPage::builder()
+                .title("Open a Folder")
+                .child(&choices)
+                .build()
+        }
+
+        /// Keeps the window in step with its tabs: their editors join its
+        /// servers, unsaved changes are asked about before closing, and the
+        /// page, the title and the actions follow them.
+        fn connect_tabs(&self) {
+            let obj = self.obj();
+            // These would take Ctrl+Home/End, with or without Shift, from text.
+            self.tabs.remove_shortcuts(
+                adw::TabViewShortcuts::CONTROL_HOME
+                    | adw::TabViewShortcuts::CONTROL_END
+                    | adw::TabViewShortcuts::CONTROL_SHIFT_HOME
+                    | adw::TabViewShortcuts::CONTROL_SHIFT_END,
+            );
+
+            self.tabs.connect_page_attached(glib::clone!(
+                #[weak]
+                obj,
+                // Editors dragged in from another window join this one's
+                // servers too.
+                move |_, page, _| obj.imp().servers.attach(&editor(page))
+            ));
+            self.tabs.connect_close_page(glib::clone!(
+                #[weak]
+                obj,
+                #[upgrade_or]
+                glib::Propagation::Proceed,
+                move |tabs, page| {
+                    let editor = editor(page);
+                    if !editor.is_modified() {
+                        return glib::Propagation::Proceed;
+                    }
+                    let (tabs, page) = (tabs.clone(), page.clone());
+                    glib::spawn_future_local(async move {
+                        tabs.close_page_finish(&page, obj.confirm_close(&[editor]).await);
+                    });
+                    glib::Propagation::Stop
+                }
+            ));
+            self.tabs.connect_selected_page_notify(glib::clone!(
+                #[weak]
+                obj,
+                move |_| {
+                    obj.imp().search.set_editor(obj.current_editor());
+                    obj.update_title();
+                }
+            ));
+            self.tabs
+                .connect_n_pages_notify(calls(&*obj, super::Window::update_state));
+        }
+
+        /// The header bar: the sidebar's page buttons, `pages`, a new-file
+        /// button, the title and the main menu.
+        fn header(&self, pages: &gtk::Box) -> adw::HeaderBar {
+            let new_file = gtk::Button::builder()
+                .icon_name("tab-new-symbolic")
+                .tooltip_text("New File")
+                .action_name("win.new-file")
+                .build();
+            let menu = gtk::MenuButton::builder()
+                .icon_name("open-menu-symbolic")
+                .tooltip_text("Main Menu")
+                .menu_model(&main_menu())
+                .primary(true)
+                .build();
+            let header = adw::HeaderBar::builder().title_widget(&self.title).build();
+            header.pack_start(pages);
+            header.pack_start(&new_file);
+            header.pack_end(&menu);
+            header
+        }
+    }
+
+    impl WidgetImpl for Window {}
+
+    impl WindowImpl for Window {
+        fn close_request(&self) -> glib::Propagation {
+            let obj = self.obj();
+            let modified: Vec<Editor> = obj.editors().filter(Editor::is_modified).collect();
+            if modified.is_empty() {
+                return self.parent_close_request();
+            }
+            if obj.visible_dialog().is_none() {
+                let obj = obj.clone();
+                glib::spawn_future_local(async move {
+                    if obj.confirm_close(&modified).await {
+                        obj.destroy();
+                    }
+                });
+            }
+            glib::Propagation::Stop
+        }
+    }
+
+    impl ApplicationWindowImpl for Window {}
+    impl AdwApplicationWindowImpl for Window {}
+}
+
+glib::wrapper! {
+    pub struct Window(ObjectSubclass<imp::Window>)
+        @extends adw::ApplicationWindow, gtk::ApplicationWindow, gtk::Window, gtk::Widget,
+        @implements gio::ActionGroup, gio::ActionMap, gtk::Accessible, gtk::Buildable,
+            gtk::ConstraintTarget, gtk::Native, gtk::Root, gtk::ShortcutManager;
+}
+
+impl Window {
+    pub fn new(app: &impl IsA<gtk::Application>) -> Self {
+        glib::Object::builder().property("application", app).build()
+    }
+
+    /// The project folder, if there is one.
+    pub fn project(&self) -> Option<gio::File> {
+        self.imp().project.borrow().clone()
+    }
+
+    pub fn set_project(&self, root: &gio::File) {
+        let imp = self.imp();
+        imp.project.replace(Some(root.clone()));
+        recent::add(root);
+        imp.servers.set_root(root, self.editors());
+        let (tree, marks) = file_tree::new(
+            root,
+            glib::clone!(
+                #[weak(rename_to = win)]
+                self,
+                move |file| win.visit_file(file)
+            ),
+        );
+        marks.set(&imp.diagnostics.worst());
+        imp.marks.replace(marks);
+        imp.search.set_root(root);
+        self.set_title(Some(&display_name(root)));
+        self.update_title();
+        self.update_state();
+        self.sidebar().set_files(&tree);
+    }
+
+    /// Opens `files` in order, however long each takes to read, focusing
+    /// each in turn.
+    pub fn open_files(&self, files: Vec<gio::File>) {
+        let win = self.downgrade();
+        glib::spawn_future_local(async move {
+            for file in files {
+                if let Some(editor) = Self::open(&win, file).await {
+                    editor.grab_focus();
+                }
+            }
+        });
+    }
+
+    /// Shows `file`, as [`Self::visit`] does, and focuses it.
+    pub fn visit_file(&self, file: gio::File) {
+        let win = self.downgrade();
+        glib::spawn_future_local(async move {
+            if let Some(editor) = Self::visit(&win, file).await {
+                editor.grab_focus();
+            }
+        });
+    }
+
+    /// Selects the tab editing `file`, reading the file into a new tab first
+    /// if need be.
+    pub async fn open(win: &glib::WeakRef<Self>, file: gio::File) -> Option<Editor> {
+        Self::open_tab(win, file, false).await
+    }
+
+    /// As [`Self::open`], but a new tab takes the place of the selected one
+    /// if that is untouched: never changed or saved.
+    pub async fn visit(win: &glib::WeakRef<Self>, file: gio::File) -> Option<Editor> {
+        Self::open_tab(win, file, true).await
+    }
+
+    async fn open_tab(
+        win: &glib::WeakRef<Self>,
+        file: gio::File,
+        visiting: bool,
+    ) -> Option<Editor> {
+        let selected = win.upgrade()?.current_editor();
+        if let Some(editor) = win.upgrade()?.select(&file) {
+            return Some(editor);
+        }
+        let result = Editor::open(file.clone()).await;
+        let win = win.upgrade()?;
+        match result {
+            // The same file may have been opened while this one was read.
+            Ok(editor) => Some(win.select(&file).unwrap_or_else(|| {
+                // Unless another tab has been selected meanwhile.
+                let replaced = selected.filter(|selected| {
+                    visiting
+                        && win.current_editor().as_ref() == Some(selected)
+                        && selected.is_untouched()
+                });
+                win.add(&editor);
+                if let Some(replaced) = replaced {
+                    let tabs = &win.imp().tabs;
+                    let page = tabs.page(&replaced);
+                    tabs.reorder_page(&tabs.page(&editor), tabs.page_position(&page));
+                    tabs.close_page(&page);
+                }
+                editor
+            })),
+            Err(err) => {
+                win.report("open", &file, &err);
+                None
+            }
+        }
+    }
+
+    fn add(&self, editor: &Editor) {
+        let tabs = &self.imp().tabs;
+        let page = tabs.append(editor);
+        editor
+            .bind_property("title", &page, "title")
+            .sync_create()
+            .build();
+        page.set_tooltip(&tooltip(editor));
+        // Its title changes as it is edited or saved, in whichever window it
+        // is by then.
+        editor.connect_title_notify(|editor| {
+            if let Some(win) = editor.root().and_downcast::<Self>() {
+                win.update_title();
+            }
+        });
+        // Saved as another file, it may be in another language, for another
+        // server.
+        editor.connect_file_notify(|editor| {
+            let Some(win) = editor.root().and_downcast::<Self>() else {
+                return;
+            };
+            let imp = win.imp();
+            imp.tabs.page(editor).set_tooltip(&tooltip(editor));
+            imp.servers.attach(editor);
+            imp.search.set_editor(win.current_editor());
+        });
+        tabs.set_selected_page(&page);
+    }
+
+    /// Shows the selected tab's name in the header bar, with the folder its
+    /// file is in, or while there is no tab, the window's title.
+    fn update_title(&self) {
+        let title = &self.imp().title;
+        if let Some(editor) = self.current_editor() {
+            title.set_title(&editor.title());
+            title.set_subtitle(&folder(&editor));
+        } else {
+            title.set_title(&self.title().unwrap_or_default());
+            title.set_subtitle("");
+        }
+    }
+
+    /// Opens a new document in a tab of its own, named Untitled, or while
+    /// another is, Untitled 2, and so on.
+    fn new_file(&self) {
+        let taken: Vec<String> = (self.editors())
+            .filter(Editor::is_untitled)
+            .map(|editor| display_name(&editor.file()))
+            .collect();
+        // One of as many names as there are taken, and one more, is free.
+        let name = (1..=taken.len() + 1)
+            .map(|n| match n {
+                1 => "Untitled".to_owned(),
+                n => format!("Untitled {n}"),
+            })
+            .find(|name| !taken.contains(name))
+            .expect("there are names to spare");
+        let editor = Editor::untitled(&name);
+        self.add(&editor);
+        editor.grab_focus();
+    }
+
+    /// Selects the tab editing `file`, if there is one.
+    fn select(&self, file: &gio::File) -> Option<Editor> {
+        let tabs = &self.imp().tabs;
+        let editor = self.editor_for(file)?;
+        tabs.set_selected_page(&tabs.page(&editor));
+        Some(editor)
+    }
+
+    /// The tab editing `file`, if there is one.
+    pub fn editor_for(&self, file: &gio::File) -> Option<Editor> {
+        self.editors().find(|editor| editor.file().equal(file))
+    }
+
+    pub fn current_editor(&self) -> Option<Editor> {
+        self.imp().tabs.selected_page().map(|page| editor(&page))
+    }
+
+    pub fn editors(&self) -> impl Iterator<Item = Editor> + '_ {
+        let tabs = &self.imp().tabs;
+        (0..tabs.n_pages()).map(|i| editor(&tabs.nth_page(i)))
+    }
+
+    fn open_folder(&self) {
+        let win = self.downgrade();
+        gtk::FileDialog::builder()
+            .title("Open Folder")
+            .build()
+            .select_folder(Some(self), gio::Cancellable::NONE, move |result| {
+                let Some(win) = win.upgrade() else { return };
+                match result {
+                    Ok(folder) => {
+                        // In a new window, unless this one has nothing open.
+                        let window = if win.project().is_none() && win.imp().tabs.n_pages() == 0 {
+                            win
+                        } else {
+                            Self::new(&win.application().expect("windows belong to the app"))
+                        };
+                        window.set_project(&folder);
+                        window.present();
+                    }
+                    Err(err) if !err.matches(gtk::DialogError::Dismissed) => {
+                        win.toast(&format!("Could not open folder: {}", err.message()));
+                    }
+                    Err(_) => {}
+                }
+            });
+    }
+
+    /// Saves the selected tab, asking where if `choose` says so or it is new.
+    fn save(&self, choose: bool) {
+        let Some(editor) = self.current_editor() else {
+            return;
+        };
+        let win = self.downgrade();
+        glib::spawn_future_local(async move {
+            if let Some(win) = win.upgrade() {
+                win.save_editor(&editor, choose).await;
+            }
+        });
+    }
+
+    /// Saves every tab with unsaved changes, one after another, asking where
+    /// for each new document.
+    fn save_all(&self) {
+        let editors: Vec<Editor> = self.editors().filter(Editor::is_modified).collect();
+        let win = self.downgrade();
+        glib::spawn_future_local(async move {
+            for editor in editors {
+                let Some(win) = win.upgrade() else {
+                    return;
+                };
+                win.save_editor(&editor, false).await;
+            }
+        });
+    }
+
+    /// Saves `editor`, asking where if `choose` says so or it is new, and
+    /// says why if it cannot. Returns whether it saved.
+    async fn save_editor(&self, editor: &Editor, choose: bool) -> bool {
+        let (file, result) = if choose || editor.is_untitled() {
+            let Some(file) = self.choose_file(editor).await else {
+                return false;
+            };
+            let result = editor.save_as(&file).await;
+            if result.is_ok() {
+                self.close_others(editor);
+            }
+            (file, result)
+        } else {
+            (editor.file(), editor.save().await)
+        };
+        if let Err(err) = &result {
+            self.report("save", &file, err);
+        }
+        result.is_ok()
+    }
+
+    /// Asks where to save `editor`, beside its file, or for a new document,
+    /// in the project. Returns the file chosen, if any.
+    async fn choose_file(&self, editor: &Editor) -> Option<gio::File> {
+        let dialog = gtk::FileDialog::builder().title("Save As").build();
+        if editor.is_untitled() {
+            dialog.set_initial_name(Some(&display_name(&editor.file())));
+            dialog.set_initial_folder(self.project().as_ref());
+        } else {
+            dialog.set_initial_file(Some(&editor.file()));
+        }
+        match dialog.save_future(Some(self)).await {
+            Ok(file) => Some(file),
+            Err(err) => {
+                if !err.matches(gtk::DialogError::Dismissed) {
+                    self.toast(&format!("Could not save: {}", err.message()));
+                }
+                None
+            }
+        }
+    }
+
+    /// Goes to the definition of what is at the cursor, if the file's server
+    /// finds definitions.
+    fn go_to_definition(&self) {
+        let Some(editor) = self.current_editor().filter(Editor::finds_definitions) else {
+            return;
+        };
+        let document = editor.document();
+        let request = (document.as_ref()).map(|document| document.definition(&editor.cursor()));
+        let encoding = document.map_or(Encoding::Utf16, |document| document.encoding());
+        let win = self.downgrade();
+        glib::spawn_future_local(async move {
+            match OptionFuture::from(request).await.flatten() {
+                Some((file, position)) => {
+                    if let Some(editor) = Self::visit(&win, file).await {
+                        editor.goto(position, encoding);
+                    }
+                }
+                None => {
+                    if let Some(win) = win.upgrade() {
+                        win.toast("No definition found");
+                    }
+                }
+            }
+        });
+    }
+
+    fn close_tab(&self) {
+        let tabs = &self.imp().tabs;
+        if let Some(page) = tabs.selected_page() {
+            tabs.close_page(&page);
+        }
+    }
+
+    fn sidebar(&self) -> &Sidebar {
+        self.imp().sidebar.get().expect("windows have sidebars")
+    }
+
+    /// Shows or hides the sidebar, with the page it showed last.
+    fn toggle_sidebar(&self) {
+        let sidebar = self.sidebar();
+        if sidebar.shown().is_some() {
+            self.hide_sidebar();
+        } else {
+            sidebar.set_visible(true);
+        }
+    }
+
+    /// Shows the sidebar's `page`, as its button was pressed, or hides the
+    /// sidebar if the page shows already. The find page takes the focus.
+    fn choose_page(&self, page: &str) {
+        let sidebar = self.sidebar();
+        if sidebar.shown().as_deref() == Some(page) {
+            self.hide_sidebar();
+            return;
+        }
+        sidebar.show(page);
+        if page == sidebar::SEARCH {
+            self.imp().search.focus_entry();
+        }
+    }
+
+    /// Hides the sidebar, giving its focus to the selected tab, rather than
+    /// to the header bar's first button, as GTK would.
+    fn hide_sidebar(&self) {
+        let sidebar = self.sidebar();
+        if sidebar.has_focus(self)
+            && let Some(editor) = self.current_editor()
+        {
+            editor.grab_focus();
+        }
+        sidebar.set_visible(false);
+    }
+
+    /// Shows the find page, and the sidebar, to be hidden again as the page
+    /// closes, if it was hidden.
+    pub fn show_search(&self) {
+        self.sidebar().show_search();
+    }
+
+    /// Closes the find page for the file tree, hiding the sidebar again if
+    /// only the page showed it, or there is no file tree.
+    pub fn close_search(&self) {
+        self.sidebar().close_search();
+    }
+
+    /// Asks whether to save `editors` before closing them, saving them if so.
+    /// Returns whether to go ahead and close.
+    async fn confirm_close(&self, editors: &[Editor]) -> bool {
+        let body = match editors {
+            [editor] => format!("“{}” has unsaved changes.", display_name(&editor.file())),
+            _ => format!("{} files have unsaved changes.", editors.len()),
+        };
+        let dialog = adw::AlertDialog::new(Some("Save Changes?"), Some(&body));
+        dialog.add_responses(&[
+            ("cancel", "_Cancel"),
+            ("discard", "_Discard"),
+            ("save", "_Save"),
+        ]);
+        dialog.set_response_appearance("discard", adw::ResponseAppearance::Destructive);
+        dialog.set_response_appearance("save", adw::ResponseAppearance::Suggested);
+        dialog.set_default_response(Some("save"));
+        dialog.set_close_response("cancel");
+        match dialog.choose_future(Some(self)).await.as_str() {
+            "discard" => true,
+            "save" => {
+                for editor in editors {
+                    if !self.save_editor(editor, false).await {
+                        return false;
+                    }
+                }
+                editors.iter().all(|editor| !editor.is_modified())
+            }
+            _ => false,
+        }
+    }
+
+    /// Enables the actions that apply, and shows the welcome page while
+    /// there is nothing else to show.
+    fn update_state(&self) {
+        let imp = self.imp();
+        let has_tabs = imp.tabs.n_pages() > 0;
+        let has_project = imp.project.borrow().is_some();
+        for action in [
+            "win.save",
+            "win.save-as",
+            "win.save-all",
+            "win.close-tab",
+            "win.go-to-definition",
+            "win.go-to-line",
+            "win.rename",
+            "win.find-references",
+            "win.find",
+            "win.replace",
+            "win.find-next",
+            "win.find-previous",
+        ] {
+            self.action_set_enabled(action, has_tabs);
+        }
+        self.action_set_enabled("win.find-in-project", has_project);
+        self.action_set_enabled("win.quick-open", has_project);
+        self.action_set_enabled("win.replace-in-project", has_project);
+        // Without tabs or a project, the sidebar has nothing to show.
+        let has_sidebar = has_tabs || has_project;
+        self.action_set_enabled("win.toggle-sidebar", has_sidebar);
+        self.sidebar().set_pages(has_sidebar, has_project);
+        imp.stack
+            .set_visible_child_name(if has_sidebar { "tabs" } else { "welcome" });
+    }
+
+    /// Has the tabs in every window that edit `old`, or a file in it, follow
+    /// it to `new`.
+    pub fn moved(&self, old: &gio::File, new: &gio::File) {
+        for win in self.siblings() {
+            for editor in win.editors() {
+                let file = editor.file();
+                if file.equal(old) {
+                    editor.set_file(new);
+                } else if let Some(path) = old.relative_path(&file) {
+                    editor.set_file(new.resolve_relative_path(path));
+                }
+            }
+        }
+    }
+
+    /// Moves `file` to the trash, closing the tabs in every window that edit
+    /// it, or a file in it, but for those with unsaved changes, which saving
+    /// puts back.
+    pub async fn trash(&self, file: &gio::File) -> Result<(), glib::Error> {
+        file.trash_future(glib::Priority::DEFAULT).await?;
+        self.close_where(|editor| {
+            let own = editor.file();
+            own.equal(file) || own.has_prefix(file)
+        });
+        Ok(())
+    }
+
+    /// Closes the other tabs, in every window, editing the file that `editor`
+    /// was just saved as.
+    fn close_others(&self, editor: &Editor) {
+        let file = editor.file();
+        self.close_where(|other| other != editor && other.file().equal(&file));
+    }
+
+    /// Closes the tabs in every window that `closes` picks, but for those with
+    /// unsaved changes.
+    fn close_where(&self, closes: impl Fn(&Editor) -> bool) {
+        for win in self.siblings() {
+            let tabs = &win.imp().tabs;
+            let closing: Vec<Editor> = (win.editors())
+                .filter(|editor| closes(editor) && !editor.is_modified())
+                .collect();
+            for editor in closing {
+                tabs.close_page(&tabs.page(&editor));
+            }
+        }
+    }
+
+    /// The application's windows, this one among them.
+    pub fn siblings(&self) -> Vec<Self> {
+        (self.application().map(|app| app.windows()))
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|win| win.downcast().ok())
+            .collect()
+    }
+
+    /// Says that `action` failed on `file`, unless the user cancelled it.
+    pub fn report(&self, action: &str, file: &gio::File, err: &glib::Error) {
+        if !err.matches(gio::IOErrorEnum::Cancelled) {
+            self.toast(&format!(
+                "Could not {action} “{}”: {}",
+                display_name(file),
+                err.message()
+            ));
+        }
+    }
+
+    /// Opens the first of [`TERMINALS`] found in the project's folder, or the
+    /// selected tab's, or else the home folder.
+    fn launch_terminal(&self) {
+        let folder = (self.project())
+            .or_else(|| {
+                (self.current_editor())
+                    .filter(|editor| !editor.is_untitled())
+                    .and_then(|editor| editor.file().parent())
+            })
+            .and_then(|folder| folder.path())
+            .unwrap_or_else(glib::home_dir);
+        let Some((program, command)) = TERMINALS.iter().find_map(|command| {
+            glib::find_program_in_path(command[0]).map(|program| (program, command))
+        }) else {
+            self.toast("No terminal found");
+            return;
+        };
+        let place = folder.to_string_lossy();
+        let args: Vec<std::ffi::OsString> = std::iter::once(program.into_os_string())
+            .chain(
+                command[1..]
+                    .iter()
+                    .map(|arg| arg.replace("{}", &place).into()),
+            )
+            .collect();
+        let args: Vec<&std::ffi::OsStr> = args.iter().map(std::ffi::OsString::as_os_str).collect();
+        let launcher = gio::SubprocessLauncher::new(gio::SubprocessFlags::NONE);
+        launcher.set_cwd(&folder);
+        match launcher.spawn(&args) {
+            // Reaped once it exits.
+            Ok(terminal) => terminal.wait_async(gio::Cancellable::NONE, |_| {}),
+            Err(err) => self.toast(&format!(
+                "Could not launch {}: {}",
+                command[0],
+                err.message()
+            )),
+        }
+    }
+
+    fn about(&self) {
+        let about = adw::AboutDialog::builder()
+            .application_name("Craft")
+            .version(env!("CARGO_PKG_VERSION"))
+            .comments(env!("CARGO_PKG_DESCRIPTION"))
+            .website(env!("CARGO_PKG_REPOSITORY"))
+            .license_type(gtk::License::Gpl30)
+            .build();
+        // As their licence asks.
+        about.add_legal_section(
+            "Icons for kinds of files",
+            Some("From GNOME Builder, by its contributors"),
+            gtk::License::Custom,
+            Some(
+                "Licensed under <a href=\"https://creativecommons.org/licenses/by-sa/3.0/\">\
+                 CC BY-SA 3.0</a>",
+            ),
+        );
+        about.add_legal_section(
+            "Icon for Nix files",
+            Some("The Nix snowflake, by Simon Frankau and Tim Cuthbertson, from NixOS's artwork"),
+            gtk::License::Custom,
+            Some(
+                "Licensed under <a href=\"https://creativecommons.org/licenses/by/4.0/\">\
+                 CC BY 4.0</a>",
+            ),
+        );
+        about.add_legal_section(
+            "Icons for other kinds of files",
+            Some("From Seti, © 2014 Jesse Weed"),
+            gtk::License::MitX11,
+            None,
+        );
+        about.add_legal_section(
+            "Icons for yet other kinds of files",
+            Some("From Simple Icons, by its contributors"),
+            gtk::License::Custom,
+            Some(
+                "Dedicated to the public domain under \
+                 <a href=\"https://creativecommons.org/publicdomain/zero/1.0/\">CC0 1.0</a>; \
+                 the logos they show may be their owners' trademarks",
+            ),
+        );
+        about.present(Some(self));
+    }
+
+    /// Lists what `server` finds wrong in `file` now, in place of what it
+    /// found before, and if that differs, marks the file tree anew once idle,
+    /// so that a burst of diagnostics marks it once.
+    pub fn diagnosed(
+        &self,
+        server: &str,
+        file: &gio::File,
+        diagnostics: &[Diagnostic],
+        encoding: Encoding,
+    ) {
+        let imp = self.imp();
+        if !imp.diagnostics.update(server, file, diagnostics, encoding) {
+            return;
+        }
+        self.sidebar().set_errors(imp.diagnostics.errors());
+        if !imp.remarking.replace(true) {
+            glib::idle_add_local_once(glib::clone!(
+                #[weak(rename_to = window)]
+                self,
+                move || {
+                    let imp = window.imp();
+                    imp.remarking.set(false);
+                    imp.marks.borrow().set(&imp.diagnostics.worst());
+                }
+            ));
+        }
+    }
+
+    pub fn toast(&self, message: &str) {
+        self.imp().toasts.add_toast(
+            adw::Toast::builder()
+                .title(message)
+                .use_markup(false)
+                .build(),
+        );
+    }
+}
+
+/// What a window does with what its servers say: failures and progress go
+/// to toasts, diagnostics to the sidebar, and edits are made.
+struct Listener {
+    window: glib::WeakRef<Window>,
+    notices: Notices,
+}
+
+impl lsp::Listener for Listener {
+    fn failed(&self, server: &str, error: &str) {
+        self.notices.failed(server, error);
+    }
+
+    fn running(&self, any: bool) {
+        if let Some(window) = self.window.upgrade() {
+            window.sidebar().set_diagnosable(any);
+        }
+    }
+
+    fn progress(&self, server: &str, doing: Option<&str>) {
+        self.notices.progress(server, doing);
+    }
+
+    fn diagnosed(
+        &self,
+        server: &str,
+        file: &gio::File,
+        diagnostics: &[Diagnostic],
+        encoding: Encoding,
+    ) {
+        if let Some(window) = self.window.upgrade() {
+            window.diagnosed(server, file, diagnostics, encoding);
+        }
+    }
+
+    fn edit(
+        &self,
+        edit: WorkspaceEdit,
+        origin: Origin,
+    ) -> LocalBoxFuture<'static, Result<(), String>> {
+        match self.window.upgrade() {
+            Some(window) => edits::apply(&window, edit, origin).boxed_local(),
+            None => std::future::ready(Err("the window was closed".to_owned())).boxed_local(),
+        }
+    }
+}
+
+/// Terminals, by preference, each with the arguments to open in the folder
+/// `{}` where starting it there is not enough: first `xdg-terminal-exec`,
+/// which starts the user's choice, then GNOME's, then others.
+const TERMINALS: &[&[&str]] = &[
+    &["xdg-terminal-exec"],
+    &["kgx", "--working-directory={}"],
+    &["ptyxis", "--new-window", "--working-directory={}"],
+    &["gnome-terminal", "--working-directory={}"],
+    &["konsole", "--workdir", "{}"],
+    &["xfce4-terminal", "--working-directory={}"],
+    &["alacritty", "--working-directory", "{}"],
+    &["kitty", "--directory", "{}"],
+    &["foot", "--working-directory={}"],
+    &["wezterm", "start", "--cwd", "{}"],
+    &["xterm"],
+];
+
+fn editor(page: &adw::TabPage) -> Editor {
+    page.child().downcast().expect("every page holds an editor")
+}
+
+/// The tooltip of `editor`'s tab: its file's path, if it has a file yet.
+fn tooltip(editor: &Editor) -> String {
+    if editor.is_untitled() {
+        String::new()
+    } else {
+        glib::markup_escape_text(&editor.file().parse_name()).into()
+    }
+}
+
+/// The folder of `editor`'s file, with the home folder as `~`, if it has a
+/// file yet.
+fn folder(editor: &Editor) -> String {
+    (!editor.is_untitled())
+        .then(|| editor.file().parent())
+        .flatten()
+        .map_or_else(String::new, |folder| location(&folder))
+}
+
+/// An action of a window: its name, what it does, and its shortcut, if it
+/// has one.
+type Action = (&'static str, fn(&Window), Option<&'static str>);
+
+/// The window's actions.
+const ACTIONS: &[Action] = &[
+    ("win.new-file", Window::new_file, Some("<Control>n")),
+    (
+        "win.new-window",
+        |win| Window::new(&win.application().expect("windows belong to the app")).present(),
+        Some("<Control><Shift>n"),
+    ),
+    ("win.open-folder", Window::open_folder, None),
+    ("win.launch-terminal", Window::launch_terminal, None),
+    ("win.save", |win| win.save(false), Some("<Control>s")),
+    (
+        "win.save-as",
+        |win| win.save(true),
+        Some("<Control><Shift>s"),
+    ),
+    ("win.save-all", Window::save_all, None),
+    ("win.about", Window::about, None),
+    ("win.close-tab", Window::close_tab, Some("<Control>w")),
+    ("win.toggle-sidebar", Window::toggle_sidebar, Some("F9")),
+    (
+        "win.go-to-definition",
+        Window::go_to_definition,
+        Some("<Control>d"),
+    ),
+    ("win.quick-open", quick_open::show, Some("<Control>o")),
+    (
+        "win.go-to-line",
+        |win| goto::go_to_line(win, &win.imp().title),
+        Some("<Control>l"),
+    ),
+    ("win.find-references", references::find, Some("<Control>e")),
+    ("win.rename", rename::rename, Some("<Control>r")),
+    (
+        "win.find",
+        |win| win.imp().search.open(false, false),
+        Some("<Control>f"),
+    ),
+    (
+        "win.replace",
+        |win| win.imp().search.open(false, true),
+        Some("<Control>h"),
+    ),
+    (
+        "win.find-next",
+        |win| win.imp().search.find_next(),
+        Some("<Control>g"),
+    ),
+    (
+        "win.find-previous",
+        |win| win.imp().search.find_previous(),
+        Some("<Control><Shift>g"),
+    ),
+    (
+        "win.find-in-project",
+        |win| win.imp().search.open(true, false),
+        Some("<Control><Shift>f"),
+    ),
+    (
+        "win.replace-in-project",
+        |win| win.imp().search.open(true, true),
+        Some("<Control><Shift>h"),
+    ),
+];
+
+/// The window's shortcuts, by action: those of [`ACTIONS`], and F11 for
+/// fullscreen.
+fn shortcuts() -> impl Iterator<Item = (&'static str, &'static str)> {
+    (ACTIONS.iter())
+        .filter_map(|&(name, _, accel)| Some((name, accel?)))
+        .chain([("win.fullscreen", "F11")])
+}
+
+/// A menu item for the window's `action`, labelled `label`, with its
+/// shortcut, if it has one, beside it.
+pub fn menu_item(label: &str, action: &str) -> gio::MenuItem {
+    let item = gio::MenuItem::new(Some(label), Some(action));
+    if let Some((_, accel)) = shortcuts().find(|&(name, _)| name == action) {
+        item.set_attribute_value("accel", Some(&accel.to_variant()));
+    }
+    item
+}
+
+/// The main menu, with the shortcut for each item beside it.
+fn main_menu() -> gio::Menu {
+    let menu = gio::Menu::new();
+    let sections: [&[(&str, &str)]; 5] = [
+        &[
+            ("New Window", "win.new-window"),
+            ("Open Folder…", "win.open-folder"),
+            ("Open File…", "win.quick-open"),
+            ("Launch Terminal", "win.launch-terminal"),
+        ],
+        &[
+            ("Save", "win.save"),
+            ("Save As…", "win.save-as"),
+            ("Save All", "win.save-all"),
+        ],
+        &[
+            ("Go to Line…", "win.go-to-line"),
+            ("Find…", "win.find"),
+            ("Replace…", "win.replace"),
+            ("Find in Project…", "win.find-in-project"),
+            ("Replace in Project…", "win.replace-in-project"),
+        ],
+        &[("Fullscreen", "win.fullscreen")],
+        &[("About Craft", "win.about")],
+    ];
+    for items in sections {
+        let section = gio::Menu::new();
+        for &(label, action) in items {
+            section.append_item(&menu_item(label, action));
+        }
+        menu.append_section(None, &section);
+    }
+    menu
+}
