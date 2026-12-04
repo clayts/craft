@@ -8,6 +8,7 @@ mod scheme;
 mod sidebar;
 mod theme;
 mod ui;
+mod viewer;
 mod window;
 
 use std::cell::RefCell;

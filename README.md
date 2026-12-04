@@ -49,6 +49,10 @@ Craft looks for, and each language's identifier, are listed in
 finds, such as Hunspell's. Launch Terminal opens `xdg-terminal-exec`, if it is
 installed, or else the first common terminal found.
 
+Images, such as PNG and JPEG files, open as pictures to look at, scaled down to
+fit the tab, and shown anew as they change on disk. SVG files open as text, to
+edit.
+
 A file whose first line ends in CRLF is saved with CRLF on every line. In
 regular expression replacements, `\0` stands for the whole match, `\1` for its
 first group, and so on.

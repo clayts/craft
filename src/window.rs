@@ -1,4 +1,5 @@
-//! A project window: the sidebar beside tabbed editors, under a header bar.
+//! A project window: the sidebar beside tabs of editors and images, under a
+//! header bar.
 
 pub mod edits;
 pub mod goto;
@@ -21,6 +22,7 @@ use crate::lsp::{self, Encoding, Origin};
 use crate::sidebar::file_tree;
 use crate::sidebar::{self, Sidebar};
 use crate::ui::{display_name, location};
+use crate::viewer::Viewer;
 
 mod imp {
     use std::cell::{Cell, OnceCell, RefCell};
@@ -30,7 +32,7 @@ mod imp {
     use gtk::{gio, glib};
 
     use super::notices::Notices;
-    use super::{ACTIONS, Listener, editor, main_menu, recent, shortcuts};
+    use super::{ACTIONS, Listener, Tab, main_menu, recent, shortcuts};
     use crate::editor::Editor;
     use crate::lsp;
     use crate::sidebar::Sidebar;
@@ -185,7 +187,11 @@ mod imp {
                 obj,
                 // Editors dragged in from another window join this one's
                 // servers too.
-                move |_, page, _| obj.imp().servers.attach(&editor(page))
+                move |_, page, _| {
+                    if let Some(editor) = Tab::of(page).editor() {
+                        obj.imp().servers.attach(editor);
+                    }
+                }
             ));
             self.tabs.connect_close_page(glib::clone!(
                 #[weak]
@@ -193,10 +199,10 @@ mod imp {
                 #[upgrade_or]
                 glib::Propagation::Proceed,
                 move |tabs, page| {
-                    let editor = editor(page);
-                    if !editor.is_modified() {
+                    let Some(editor) = Tab::of(page).into_editor().filter(Editor::is_modified)
+                    else {
                         return glib::Propagation::Proceed;
-                    }
+                    };
                     let (tabs, page) = (tabs.clone(), page.clone());
                     glib::spawn_future_local(async move {
                         tabs.close_page_finish(&page, obj.confirm_close(&[editor]).await);
@@ -210,6 +216,7 @@ mod imp {
                 move |_| {
                     obj.imp().search.set_editor(obj.current_editor());
                     obj.update_title();
+                    obj.update_actions();
                 }
             ));
             self.tabs
@@ -308,8 +315,8 @@ impl Window {
         let win = self.downgrade();
         glib::spawn_future_local(async move {
             for file in files {
-                if let Some(editor) = Self::open(&win, file).await {
-                    editor.grab_focus();
+                if let Some(tab) = Self::open_tab(&win, file, false).await {
+                    tab.widget().grab_focus();
                 }
             }
         });
@@ -319,52 +326,59 @@ impl Window {
     pub fn visit_file(&self, file: gio::File) {
         let win = self.downgrade();
         glib::spawn_future_local(async move {
-            if let Some(editor) = Self::visit(&win, file).await {
-                editor.grab_focus();
+            if let Some(tab) = Self::open_tab(&win, file, true).await {
+                tab.widget().grab_focus();
             }
         });
     }
 
     /// Selects the tab editing `file`, reading the file into a new tab first
-    /// if need be.
+    /// if need be. Returns its editor, unless it is an image, which is shown,
+    /// not edited.
     pub async fn open(win: &glib::WeakRef<Self>, file: gio::File) -> Option<Editor> {
-        Self::open_tab(win, file, false).await
+        Self::open_tab(win, file, false).await?.into_editor()
     }
 
     /// As [`Self::open`], but a new tab takes the place of the selected one
     /// if that is untouched: never changed or saved.
     pub async fn visit(win: &glib::WeakRef<Self>, file: gio::File) -> Option<Editor> {
-        Self::open_tab(win, file, true).await
+        Self::open_tab(win, file, true).await?.into_editor()
     }
 
-    async fn open_tab(
-        win: &glib::WeakRef<Self>,
-        file: gio::File,
-        visiting: bool,
-    ) -> Option<Editor> {
-        let selected = win.upgrade()?.current_editor();
-        if let Some(editor) = win.upgrade()?.select(&file) {
-            return Some(editor);
+    async fn open_tab(win: &glib::WeakRef<Self>, file: gio::File, visiting: bool) -> Option<Tab> {
+        let selected = win.upgrade()?.current_tab();
+        if let Some(tab) = win.upgrade()?.select(&file) {
+            return Some(tab);
         }
-        let result = Editor::open(file.clone()).await;
+        // An image by its name, or any file that is not text but is one.
+        let result = if Viewer::shows(&file) {
+            Viewer::open(file.clone()).await.map(Tab::Viewer)
+        } else {
+            match Editor::open(file.clone()).await {
+                Err(err) if err.matches(gio::IOErrorEnum::InvalidData) => {
+                    (Viewer::open(file.clone()).await.map(Tab::Viewer)).map_err(|_| err)
+                }
+                result => result.map(Tab::Editor),
+            }
+        };
         let win = win.upgrade()?;
         match result {
             // The same file may have been opened while this one was read.
-            Ok(editor) => Some(win.select(&file).unwrap_or_else(|| {
+            Ok(tab) => Some(win.select(&file).unwrap_or_else(|| {
                 // Unless another tab has been selected meanwhile.
                 let replaced = selected.filter(|selected| {
                     visiting
-                        && win.current_editor().as_ref() == Some(selected)
+                        && win.current_tab().as_ref() == Some(selected)
                         && selected.is_untouched()
                 });
-                win.add(&editor);
+                win.add(&tab);
                 if let Some(replaced) = replaced {
                     let tabs = &win.imp().tabs;
-                    let page = tabs.page(&replaced);
-                    tabs.reorder_page(&tabs.page(&editor), tabs.page_position(&page));
+                    let page = tabs.page(replaced.widget());
+                    tabs.reorder_page(&tabs.page(tab.widget()), tabs.page_position(&page));
                     tabs.close_page(&page);
                 }
-                editor
+                tab
             })),
             Err(err) => {
                 win.report("open", &file, &err);
@@ -373,31 +387,35 @@ impl Window {
         }
     }
 
-    fn add(&self, editor: &Editor) {
+    fn add(&self, tab: &Tab) {
         let tabs = &self.imp().tabs;
-        let page = tabs.append(editor);
-        editor
+        let widget = tab.widget();
+        let page = tabs.append(widget);
+        widget
             .bind_property("title", &page, "title")
             .sync_create()
             .build();
-        page.set_tooltip(&tooltip(editor));
+        page.set_tooltip(&tooltip(tab));
         // Its title changes as it is edited or saved, in whichever window it
         // is by then.
-        editor.connect_title_notify(|editor| {
-            if let Some(win) = editor.root().and_downcast::<Self>() {
+        widget.connect_notify_local(Some("title"), |widget, _| {
+            if let Some(win) = widget.root().and_downcast::<Self>() {
                 win.update_title();
             }
         });
-        // Saved as another file, it may be in another language, for another
-        // server.
-        editor.connect_file_notify(|editor| {
-            let Some(win) = editor.root().and_downcast::<Self>() else {
+        // Moved, or saved as another file, which may be in another language,
+        // for another server.
+        widget.connect_notify_local(Some("file"), |widget, _| {
+            let Some(win) = widget.root().and_downcast::<Self>() else {
                 return;
             };
             let imp = win.imp();
-            imp.tabs.page(editor).set_tooltip(&tooltip(editor));
-            imp.servers.attach(editor);
-            imp.search.set_editor(win.current_editor());
+            let tab = Tab::of_widget(widget);
+            imp.tabs.page(widget).set_tooltip(&tooltip(&tab));
+            if let Some(editor) = tab.editor() {
+                imp.servers.attach(editor);
+                imp.search.set_editor(win.current_editor());
+            }
         });
         tabs.set_selected_page(&page);
     }
@@ -406,9 +424,9 @@ impl Window {
     /// file is in, or while there is no tab, the window's title.
     fn update_title(&self) {
         let title = &self.imp().title;
-        if let Some(editor) = self.current_editor() {
-            title.set_title(&editor.title());
-            title.set_subtitle(&folder(&editor));
+        if let Some(tab) = self.current_tab() {
+            title.set_title(&tab.title());
+            title.set_subtitle(&folder(&tab));
         } else {
             title.set_title(&self.title().unwrap_or_default());
             title.set_subtitle("");
@@ -431,16 +449,16 @@ impl Window {
             .find(|name| !taken.contains(name))
             .expect("there are names to spare");
         let editor = Editor::untitled(&name);
-        self.add(&editor);
+        self.add(&Tab::Editor(editor.clone()));
         editor.grab_focus();
     }
 
-    /// Selects the tab editing `file`, if there is one.
-    fn select(&self, file: &gio::File) -> Option<Editor> {
+    /// Selects the tab showing `file`, if there is one.
+    fn select(&self, file: &gio::File) -> Option<Tab> {
         let tabs = &self.imp().tabs;
-        let editor = self.editor_for(file)?;
-        tabs.set_selected_page(&tabs.page(&editor));
-        Some(editor)
+        let tab = self.tabs().find(|tab| tab.file().equal(file))?;
+        tabs.set_selected_page(&tabs.page(tab.widget()));
+        Some(tab)
     }
 
     /// The tab editing `file`, if there is one.
@@ -448,13 +466,23 @@ impl Window {
         self.editors().find(|editor| editor.file().equal(file))
     }
 
+    /// The selected tab's editor, unless it shows an image.
     pub fn current_editor(&self) -> Option<Editor> {
-        self.imp().tabs.selected_page().map(|page| editor(&page))
+        self.current_tab()?.into_editor()
     }
 
+    fn current_tab(&self) -> Option<Tab> {
+        self.imp().tabs.selected_page().map(|page| Tab::of(&page))
+    }
+
+    /// The tabs' editors, leaving out those of images.
     pub fn editors(&self) -> impl Iterator<Item = Editor> + '_ {
+        self.tabs().filter_map(Tab::into_editor)
+    }
+
+    fn tabs(&self) -> impl Iterator<Item = Tab> + '_ {
         let tabs = &self.imp().tabs;
-        (0..tabs.n_pages()).map(|i| editor(&tabs.nth_page(i)))
+        (0..tabs.n_pages()).map(|i| Tab::of(&tabs.nth_page(i)))
     }
 
     fn open_folder(&self) {
@@ -619,9 +647,9 @@ impl Window {
     fn hide_sidebar(&self) {
         let sidebar = self.sidebar();
         if sidebar.has_focus(self)
-            && let Some(editor) = self.current_editor()
+            && let Some(tab) = self.current_tab()
         {
-            editor.grab_focus();
+            tab.widget().grab_focus();
         }
         sidebar.set_visible(false);
     }
@@ -675,22 +703,10 @@ impl Window {
         let imp = self.imp();
         let has_tabs = imp.tabs.n_pages() > 0;
         let has_project = imp.project.borrow().is_some();
-        for action in [
-            "win.save",
-            "win.save-as",
-            "win.save-all",
-            "win.close-tab",
-            "win.go-to-definition",
-            "win.go-to-line",
-            "win.rename",
-            "win.find-references",
-            "win.find",
-            "win.replace",
-            "win.find-next",
-            "win.find-previous",
-        ] {
+        for action in ["win.save-all", "win.close-tab"] {
             self.action_set_enabled(action, has_tabs);
         }
+        self.update_actions();
         self.action_set_enabled("win.find-in-project", has_project);
         self.action_set_enabled("win.quick-open", has_project);
         self.action_set_enabled("win.replace-in-project", has_project);
@@ -702,16 +718,36 @@ impl Window {
             .set_visible_child_name(if has_sidebar { "tabs" } else { "welcome" });
     }
 
-    /// Has the tabs in every window that edit `old`, or a file in it, follow
+    /// Enables the actions on text while the selected tab edits text, rather
+    /// than showing an image.
+    fn update_actions(&self) {
+        let editing = self.current_editor().is_some();
+        for action in [
+            "win.save",
+            "win.save-as",
+            "win.go-to-definition",
+            "win.go-to-line",
+            "win.rename",
+            "win.find-references",
+            "win.find",
+            "win.replace",
+            "win.find-next",
+            "win.find-previous",
+        ] {
+            self.action_set_enabled(action, editing);
+        }
+    }
+
+    /// Has the tabs in every window that show `old`, or a file in it, follow
     /// it to `new`.
     pub fn moved(&self, old: &gio::File, new: &gio::File) {
         for win in self.siblings() {
-            for editor in win.editors() {
-                let file = editor.file();
+            for tab in win.tabs() {
+                let file = tab.file();
                 if file.equal(old) {
-                    editor.set_file(new);
+                    tab.set_file(new);
                 } else if let Some(path) = old.relative_path(&file) {
-                    editor.set_file(new.resolve_relative_path(path));
+                    tab.set_file(&new.resolve_relative_path(path));
                 }
             }
         }
@@ -722,8 +758,8 @@ impl Window {
     /// puts back.
     pub async fn trash(&self, file: &gio::File) -> Result<(), glib::Error> {
         file.trash_future(glib::Priority::DEFAULT).await?;
-        self.close_where(|editor| {
-            let own = editor.file();
+        self.close_where(|tab| {
+            let own = tab.file();
             own.equal(file) || own.has_prefix(file)
         });
         Ok(())
@@ -733,19 +769,19 @@ impl Window {
     /// was just saved as.
     fn close_others(&self, editor: &Editor) {
         let file = editor.file();
-        self.close_where(|other| other != editor && other.file().equal(&file));
+        self.close_where(|other| other.editor() != Some(editor) && other.file().equal(&file));
     }
 
     /// Closes the tabs in every window that `closes` picks, but for those with
     /// unsaved changes.
-    fn close_where(&self, closes: impl Fn(&Editor) -> bool) {
+    fn close_where(&self, closes: impl Fn(&Tab) -> bool) {
         for win in self.siblings() {
             let tabs = &win.imp().tabs;
-            let closing: Vec<Editor> = (win.editors())
-                .filter(|editor| closes(editor) && !editor.is_modified())
+            let closing: Vec<Tab> = (win.tabs())
+                .filter(|tab| closes(tab) && !tab.is_modified())
                 .collect();
-            for editor in closing {
-                tabs.close_page(&tabs.page(&editor));
+            for tab in closing {
+                tabs.close_page(&tabs.page(tab.widget()));
             }
         }
     }
@@ -775,9 +811,9 @@ impl Window {
     fn launch_terminal(&self) {
         let folder = (self.project())
             .or_else(|| {
-                (self.current_editor())
-                    .filter(|editor| !editor.is_untitled())
-                    .and_then(|editor| editor.file().parent())
+                (self.current_tab())
+                    .filter(|tab| !tab.is_untitled())
+                    .and_then(|tab| tab.file().parent())
             })
             .and_then(|folder| folder.path())
             .unwrap_or_else(glib::home_dir);
@@ -957,24 +993,99 @@ const TERMINALS: &[&[&str]] = &[
     &["xterm"],
 ];
 
-fn editor(page: &adw::TabPage) -> Editor {
-    page.child().downcast().expect("every page holds an editor")
+/// What a tab holds: a document to edit, or an image to view.
+#[derive(Clone, PartialEq)]
+enum Tab {
+    Editor(Editor),
+    Viewer(Viewer),
 }
 
-/// The tooltip of `editor`'s tab: its file's path, if it has a file yet.
-fn tooltip(editor: &Editor) -> String {
-    if editor.is_untitled() {
-        String::new()
-    } else {
-        glib::markup_escape_text(&editor.file().parse_name()).into()
+impl Tab {
+    fn of(page: &adw::TabPage) -> Self {
+        Self::of_widget(&page.child())
+    }
+
+    fn of_widget(widget: &gtk::Widget) -> Self {
+        match widget.clone().downcast() {
+            Ok(editor) => Self::Editor(editor),
+            Err(widget) => {
+                Self::Viewer((widget.downcast()).expect("every page holds an editor or a viewer"))
+            }
+        }
+    }
+
+    fn widget(&self) -> &gtk::Widget {
+        match self {
+            Self::Editor(editor) => editor.upcast_ref(),
+            Self::Viewer(viewer) => viewer.upcast_ref(),
+        }
+    }
+
+    fn editor(&self) -> Option<&Editor> {
+        match self {
+            Self::Editor(editor) => Some(editor),
+            Self::Viewer(_) => None,
+        }
+    }
+
+    fn into_editor(self) -> Option<Editor> {
+        match self {
+            Self::Editor(editor) => Some(editor),
+            Self::Viewer(_) => None,
+        }
+    }
+
+    fn file(&self) -> gio::File {
+        match self {
+            Self::Editor(editor) => editor.file(),
+            Self::Viewer(viewer) => viewer.file(),
+        }
+    }
+
+    fn set_file(&self, file: &gio::File) {
+        match self {
+            Self::Editor(editor) => editor.set_file(file),
+            Self::Viewer(viewer) => viewer.set_file(file),
+        }
+    }
+
+    fn title(&self) -> String {
+        match self {
+            Self::Editor(editor) => editor.title(),
+            Self::Viewer(viewer) => viewer.title(),
+        }
+    }
+
+    /// Whether it is a new document, not yet saved as a file.
+    fn is_untitled(&self) -> bool {
+        self.editor().is_some_and(Editor::is_untitled)
+    }
+
+    fn is_modified(&self) -> bool {
+        self.editor().is_some_and(Editor::is_modified)
+    }
+
+    /// Whether it has neither unsaved changes nor been saved since it was
+    /// opened, as a tab only looked at, as an image's always is.
+    fn is_untouched(&self) -> bool {
+        self.editor().is_none_or(Editor::is_untouched)
     }
 }
 
-/// The folder of `editor`'s file, with the home folder as `~`, if it has a
+/// The tooltip of `tab`: its file's path, if it has a file yet.
+fn tooltip(tab: &Tab) -> String {
+    if tab.is_untitled() {
+        String::new()
+    } else {
+        glib::markup_escape_text(&tab.file().parse_name()).into()
+    }
+}
+
+/// The folder of `tab`'s file, with the home folder as `~`, if it has a
 /// file yet.
-fn folder(editor: &Editor) -> String {
-    (!editor.is_untitled())
-        .then(|| editor.file().parent())
+fn folder(tab: &Tab) -> String {
+    (!tab.is_untitled())
+        .then(|| tab.file().parent())
         .flatten()
         .map_or_else(String::new, |folder| location(&folder))
 }
