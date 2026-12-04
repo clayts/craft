@@ -622,11 +622,9 @@ impl Document {
             if !prepares {
                 return Some(word).filter(|(_, name)| !name.is_empty());
             }
-            match client
-                .request::<PrepareRenameRequest>(params)
-                .await
-                .ok()??
-            {
+            // A server that finds nothing there to rename, as nixd says of an
+            // attribute's name, may fail to answer, which is no failure.
+            match client.ask::<PrepareRenameRequest>(params).await.ok()?? {
                 PrepareRenameResponse::Range(range) => Some((range, text_of(range))),
                 PrepareRenameResponse::RangeWithPlaceholder { range, placeholder } => {
                     Some((range, placeholder))

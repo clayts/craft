@@ -545,7 +545,9 @@ impl Client {
         result
     }
 
-    async fn ask<R: Request>(&self, params: R::Params) -> Result<R::Result, Error>
+    /// Sends a request and waits for its response, as [`Self::request`], but
+    /// leaves telling of the server's failing to answer it to the caller.
+    pub(super) async fn ask<R: Request>(&self, params: R::Params) -> Result<R::Result, Error>
     where
         R::Result: DeserializeOwned,
     {
