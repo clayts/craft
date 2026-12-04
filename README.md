@@ -22,7 +22,12 @@ the desktop too, with its icon, as long as `~/.cargo/bin` is on the desktop's
 install -Dm644 data/io.github.clayts.Craft.desktop -t ~/.local/share/applications
 install -Dm644 data/icons/scalable/apps/io.github.clayts.Craft.svg -t ~/.local/share/icons/hicolor/scalable/apps
 install -Dm644 data/icons/symbolic/apps/io.github.clayts.Craft-symbolic.svg -t ~/.local/share/icons/hicolor/symbolic/apps
+update-desktop-database ~/.local/share/applications
 ```
+
+The last, from desktop-file-utils, lets the desktop offer Craft for the kinds
+of file it edits: plain text, and the common kinds of code, markup and
+configuration as kinds of their own, with empty files.
 
 With Nix, `nix run` runs it, `nix build` builds it into `./result`, with its
 launcher and icons, and `nix develop` gives a shell for working on it, with
