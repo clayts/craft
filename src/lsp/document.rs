@@ -795,31 +795,44 @@ impl Document {
         &self,
         iter: &gtk::TextIter,
     ) -> impl Future<Output = Option<(gio::File, Position)>> + use<> {
+        let definitions = self.definitions(iter);
+        async move {
+            let location = definitions.await.into_iter().next()?;
+            Some((
+                gio::File::for_uri(location.uri.as_str()),
+                location.range.start,
+            ))
+        }
+    }
+
+    /// Every place where what is at `iter` is defined, by its name's range
+    /// where the server says, as it says, or none if it cannot say.
+    pub fn definitions(&self, iter: &gtk::TextIter) -> impl Future<Output = Vec<Location>> + use<> {
         let request = self.position_request(iter, |capabilities| {
             on(capabilities.definition_provider.as_ref())
         });
         async move {
-            let (client, params) = request?;
+            let Some((client, params)) = request else {
+                return Vec::new();
+            };
             let response = client
                 .request::<GotoDefinition>(GotoDefinitionParams {
                     text_document_position_params: params,
                     work_done_progress_params: WorkDoneProgressParams::default(),
                     partial_result_params: PartialResultParams::default(),
                 })
-                .await
-                .ok()??;
-            let (uri, position) = match response {
-                GotoDefinitionResponse::Scalar(location) => (location.uri, location.range.start),
-                GotoDefinitionResponse::Array(locations) => {
-                    let location = locations.into_iter().next()?;
-                    (location.uri, location.range.start)
-                }
-                GotoDefinitionResponse::Link(links) => {
-                    let link = links.into_iter().next()?;
-                    (link.target_uri, link.target_selection_range.start)
-                }
-            };
-            Some((gio::File::for_uri(uri.as_str()), position))
+                .await;
+            match response {
+                Ok(Some(GotoDefinitionResponse::Scalar(location))) => vec![location],
+                Ok(Some(GotoDefinitionResponse::Array(locations))) => locations,
+                Ok(Some(GotoDefinitionResponse::Link(links))) => (links.into_iter())
+                    .map(|link| Location {
+                        uri: link.target_uri,
+                        range: link.target_selection_range,
+                    })
+                    .collect(),
+                Ok(None) | Err(_) => Vec::new(),
+            }
         }
     }
 

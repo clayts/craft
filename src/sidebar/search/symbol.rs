@@ -158,7 +158,8 @@ impl Search {
         }
     }
 
-    /// Lists the symbol's references, as its server finds them, with their
+    /// Lists the symbol's references, as its server finds them, and where it
+    /// is defined, should the server leave that out of them, with their
     /// lines' text, or lets it go, should its tab have closed.
     pub(super) fn find_references(&self) {
         let imp = self.imp();
@@ -170,7 +171,14 @@ impl Search {
             symbol.editor.upgrade().map(|editor| {
                 (editor.document()).map(|document| {
                     let at = editor.buffer().iter_at_mark(&symbol.mark);
-                    (document.references(&at), document.encoding())
+                    let (references, definitions) =
+                        (document.references(&at), document.definitions(&at));
+                    let request = async move {
+                        let (references, definitions) =
+                            futures_util::future::join(references, definitions).await;
+                        with_definitions(references.unwrap_or_default(), definitions)
+                    };
+                    (request, document.encoding())
                 })
             })
         };
@@ -188,7 +196,7 @@ impl Search {
         self.refresh();
         let (search, window) = (self.downgrade(), window.downgrade());
         imp.lookup.run(async move {
-            let found = request.await.unwrap_or_default();
+            let found = request.await;
             let Some(lines) = window
                 .upgrade()
                 .map(|window| crate::window::references::lines(&window, &found))
@@ -285,6 +293,26 @@ impl Search {
     }
 }
 
+/// The `references` and the `definitions` among them, but for those of the
+/// definitions that are references already: where a reference starts in one,
+/// should it span more than the name, as some servers have it.
+fn with_definitions(mut references: Vec<Location>, definitions: Vec<Location>) -> Vec<Location> {
+    let has = |definition: &Location, references: &[Location]| {
+        references.iter().any(|reference| {
+            let start = reference.range.start;
+            reference.uri == definition.uri
+                && definition.range.start <= start
+                && start <= definition.range.end
+        })
+    };
+    for definition in definitions {
+        if !has(&definition, &references) {
+            references.push(definition);
+        }
+    }
+    references
+}
+
 /// The rows listing the references `found`, their positions in `encoding`,
 /// with their lines' text from `lines`: under each file's own, in the order
 /// of the files' paths, and in each, in the order they come in it.
@@ -325,5 +353,41 @@ pub(super) fn show_picking(view: &gtk::Widget, picking: bool) {
         view.set_cursor_from_name(Some("crosshair"));
     } else if !picking && crosshair {
         view.set_cursor_from_name(Some("text"));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use lsp_types::{Location, Position, Range, Uri};
+
+    use super::with_definitions;
+
+    fn at(file: &str, (line, from): (u32, u32), (end_line, to): (u32, u32)) -> Location {
+        Location {
+            uri: format!("file:///{file}").parse::<Uri>().unwrap(),
+            range: Range::new(Position::new(line, from), Position::new(end_line, to)),
+        }
+    }
+
+    #[test]
+    fn definitions_are_added_unless_listed() {
+        let used = at("a.rs", (9, 4), (9, 7));
+        // Listed already, by its name or within the whole of it.
+        let named = at("a.rs", (1, 3), (1, 6));
+        let whole = at("a.rs", (1, 0), (4, 1));
+        assert_eq!(
+            with_definitions(vec![used.clone(), named.clone()], vec![named.clone()]),
+            [used.clone(), named.clone()]
+        );
+        assert_eq!(
+            with_definitions(vec![used.clone(), named.clone()], vec![whole]),
+            [used.clone(), named.clone()]
+        );
+        // Left out, as some servers leave it.
+        let elsewhere = at("b.rs", (1, 3), (1, 6));
+        assert_eq!(
+            with_definitions(vec![used.clone()], vec![elsewhere.clone()]),
+            [used, elsewhere]
+        );
     }
 }

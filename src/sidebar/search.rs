@@ -325,7 +325,7 @@ impl Search {
 
         let pick = &imp.pick;
         pick.set_icon_name("find-location-symbolic");
-        pick.set_tooltip_text(Some("Find a Symbol's References, by Clicking It"));
+        pick.set_tooltip_text(Some("Find Symbol"));
         pick.set_sensitive(false);
         pick.connect_toggled(calls(self, Self::toggle_picking));
         let find = gtk::Box::new(gtk::Orientation::Horizontal, 6);
