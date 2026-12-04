@@ -62,9 +62,9 @@ fn startup(app: &adw::Application) {
         .build();
     app.add_action_entries([quit]);
     app.set_accels_for_action("app.quit", &["<Control>q"]);
-    let errors = [config::error(), theme::error()].into_iter().flatten();
     CONFIG_ERRORS.replace(
-        errors
+        (config::error().into_iter())
+            .chain(theme::errors().iter().map(String::as_str))
             .map(str::to_owned)
             .chain(scheme::errors())
             .chain(lsp::config_errors())

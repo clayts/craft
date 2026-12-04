@@ -376,13 +376,15 @@ fn is_known(id: &str) -> bool {
     (KNOWN.iter()).any(|server| server.languages.iter().any(|&(_, known)| known == id))
 }
 
-/// What is wrong with the servers the configuration gives: languages that
-/// there are none of.
+/// What is wrong with the servers and themes the configuration gives for
+/// languages: languages that there are none of.
 pub fn config_errors() -> impl Iterator<Item = String> {
     let languages = sourceview::LanguageManager::default();
-    (config::get().servers.keys())
-        .filter(move |id| !is_known(id) && languages.language(id).is_none())
-        .map(|id| format!("servers: there is no language “{id}”"))
+    let config = config::get();
+    let ids = (config.servers.keys().map(|id| ("servers", id)))
+        .chain(config.themes.keys().map(|id| ("themes", id)));
+    ids.filter(move |(_, id)| !is_known(id) && languages.language(id).is_none())
+        .map(|(setting, id)| format!("{setting}: there is no language “{id}”"))
 }
 
 /// The server for the `GtkSourceView` language `language`, by index, with the

@@ -1,10 +1,13 @@
 //! How the tokens that language servers pick out look, in light and dark:
-//! as the configuration's theme says, or else Craft's own.
+//! as the configuration's theme says, or else Craft's own, and over that, as
+//! the configuration's theme for the token's language says.
 //!
 //! A theme maps selectors, such as `variable.mutable` or `*.deprecated`, to
 //! styles. Each part of a token's look comes from the most specific rule that
-//! sets it, and of those equally specific, the last.
+//! sets it, and of those equally specific, the last. A language's theme sets
+//! what it sets over what the general theme does.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::LazyLock;
 
@@ -19,28 +22,66 @@ use crate::config::Color;
 /// Craft's own theme.
 const DEFAULT: &str = include_str!("theme.json");
 
-/// The theme in use, and why the configuration's could not be, if so.
-static CURRENT: LazyLock<(Theme, Option<String>)> = LazyLock::new(|| {
-    match crate::config::get()
-        .theme
-        .as_deref()
-        .map(|json| Theme::parse(json.get()))
-    {
-        Some(Ok(theme)) => (theme, None),
-        Some(Err(err)) => (default(), Some(format!("Could not use the theme\n{err}"))),
-        None => (default(), None),
+/// The themes in use, and why any of the configuration's could not be.
+static CURRENT: LazyLock<(Themes, Vec<String>)> = LazyLock::new(|| {
+    let config = crate::config::get();
+    let mut errors = Vec::new();
+    let general = match config.theme.as_deref().map(|json| Theme::parse(json.get())) {
+        Some(Ok(theme)) => theme,
+        Some(Err(err)) => {
+            errors.push(format!("Could not use the theme\n{err}"));
+            default()
+        }
+        None => default(),
+    };
+    let mut languages = BTreeMap::new();
+    for (language, json) in &config.themes {
+        match Theme::parse(json.get()) {
+            Ok(theme) => {
+                languages.insert(language.clone(), theme);
+            }
+            Err(err) => errors.push(format!("Could not use the theme for “{language}”\n{err}")),
+        }
     }
+    (Themes { general, languages }, errors)
 });
 
-/// How a token of type `kind` with `modifiers` looks in the current style.
-pub fn look(kind: &str, modifiers: &[&str]) -> Look {
+/// How a token of type `kind` with `modifiers` looks in the current style, in
+/// a file in `languages`, by identifiers that the configuration may give
+/// themes for, each over those before.
+pub fn look(languages: &[&str], kind: &str, modifiers: &[&str]) -> Look {
     let dark = adw::StyleManager::default().is_dark();
-    CURRENT.0.look(kind, modifiers, dark)
+    CURRENT.0.look(languages, kind, modifiers, dark)
 }
 
-/// Why the configuration's theme is not in use, if it could not be.
-pub fn error() -> Option<&'static str> {
-    CURRENT.1.as_deref()
+/// Why the configuration's themes are not in use, where they could not be.
+pub fn errors() -> &'static [String] {
+    &CURRENT.1
+}
+
+/// The general theme, and the themes for languages, by their identifiers.
+#[derive(Debug)]
+struct Themes {
+    general: Theme,
+    languages: BTreeMap<String, Theme>,
+}
+
+impl Themes {
+    /// How a token of type `kind` with `modifiers` looks, in dark or light,
+    /// in a file in `languages`.
+    fn look(&self, languages: &[&str], kind: &str, modifiers: &[&str], dark: bool) -> Look {
+        let mut themes = vec![&self.general];
+        for language in languages {
+            if let Some(theme) = self.languages.get(*language)
+                && !themes.iter().any(|&own| std::ptr::eq(own, theme))
+            {
+                themes.push(theme);
+            }
+        }
+        (themes.into_iter()).fold(Look::default(), |look, theme| {
+            theme.restyle(look, kind, modifiers, dark)
+        })
+    }
 }
 
 fn default() -> Theme {
@@ -89,13 +130,20 @@ impl Theme {
     }
 
     /// How a token of type `kind` with `modifiers` looks, in dark or light.
+    #[cfg(test)]
     fn look(&self, kind: &str, modifiers: &[&str], dark: bool) -> Look {
+        self.restyle(Look::default(), kind, modifiers, dark)
+    }
+
+    /// `look`, with what the theme sets for a token of type `kind` with
+    /// `modifiers`, in dark or light, set over it.
+    fn restyle(&self, look: Look, kind: &str, modifiers: &[&str], dark: bool) -> Look {
         let mut rules: Vec<&Rule> = (self.rules.iter())
             .filter(|rule| rule.matches(kind, modifiers))
             .collect();
         // Stable, so that later rules override equally specific earlier ones.
         rules.sort_by_key(|rule| rule.specificity());
-        (rules.into_iter()).fold(Look::default(), |look, rule| look.with(&rule.style, dark))
+        (rules.into_iter()).fold(look, |look, rule| look.with(&rule.style, dark))
     }
 }
 
@@ -245,6 +293,48 @@ mod tests {
         let both = theme.look("variable", &["public", "unsafe"], false);
         assert_eq!((both.color, both.bold), (rgba("purple"), Some(true)));
         assert_eq!(theme.look("function", &["mutable"], true).color, None);
+    }
+
+    #[test]
+    fn language_themes_set_what_they_set_over_the_general_one() {
+        let parse = |json| Theme::parse(json).unwrap();
+        let themes = Themes {
+            general: parse(
+                r#"{
+                    "function": { "light": "blue", "bold": true },
+                    "function.declaration": { "light": "navy", "italic": true }
+                }"#,
+            ),
+            languages: BTreeMap::from([
+                (
+                    "rust".to_owned(),
+                    parse(r#"{ "function": { "light": "orange" } }"#),
+                ),
+                (
+                    "c".to_owned(),
+                    parse(r#"{ "function": { "light": "green" } }"#),
+                ),
+                ("chdr".to_owned(), parse(r#"{ "*": { "italic": false } }"#)),
+            ]),
+        };
+        let look = |languages: &[&str], modifiers: &[&str]| {
+            themes.look(languages, "function", modifiers, false)
+        };
+        let general = look(&["go", "go"], &["declaration"]);
+        assert_eq!(general.color, rgba("navy"));
+        // A language's least specific rule overrides the general theme's
+        // most specific one, but only in what it sets.
+        let rust = look(&["rust", "rust"], &["declaration"]);
+        assert_eq!(
+            (rust.color, rust.bold, rust.italic),
+            (rgba("orange"), Some(true), Some(true))
+        );
+        // A header is C, as servers call it, and a C header, as
+        // GtkSourceView does, each over the last.
+        let header = look(&["c", "chdr"], &["declaration"]);
+        assert_eq!((header.color, header.italic), (rgba("green"), Some(false)));
+        let source = look(&["c", "c"], &[]);
+        assert_eq!((source.color, source.italic), (rgba("green"), None));
     }
 
     #[test]

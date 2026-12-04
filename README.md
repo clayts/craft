@@ -86,6 +86,10 @@ optional:
     "function, method": { "light": "#1c71d8", "dark": "#62a0ea" },
     "*.mutable": { "underline": true }
   },
+  "themes": {
+    "rust": { "function": { "light": "#c64600", "dark": "#ffa348" } },
+    "chdr": { "*.declaration": { "bold": true } }
+  },
   "underlines": {
     "error": "#e01b24",
     "warning": { "light": "#c64600", "dark": "#f8e45c" }
@@ -117,6 +121,10 @@ optional:
   share a style. A style can set `light` and `dark` colours, `bold`, `italic`,
   `underline` and `strikethrough`, each from the most specific rule that sets
   it, and of equally specific ones, the last.
+- `themes` gives a language, by its identifier or GtkSourceView's, a theme of
+  its own, which sets what it sets over the general one. Where both
+  identifiers have themes, as `c` and `chdr` do for C headers, GtkSourceView's
+  is over the other.
 - `underlines` gives the colours that underline what servers find wrong: an
   `error`, `warning`, `information` or `hint`. Each is a colour, as CSS writes
   it, or `light` and `dark` ones, either of which may be left out. Errors and

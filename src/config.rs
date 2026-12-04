@@ -52,6 +52,10 @@ pub struct Config {
     pub underlines: Underlines,
     /// The theme, in place of Craft's own, to be read as one.
     pub theme: Option<Box<RawValue>>,
+    /// Themes over the general one for languages, by their LSP or
+    /// `GtkSourceView` identifiers, each to be read as one.
+    #[serde(default)]
+    pub themes: BTreeMap<String, Box<RawValue>>,
     /// The command line to run a language's server with, or none to run
     /// none, by the language's LSP or `GtkSourceView` identifier.
     #[serde(default)]
@@ -183,6 +187,7 @@ mod tests {
         let config = parse("{}").unwrap();
         assert_eq!(config.dark, None);
         assert!(config.theme.is_none());
+        assert!(config.themes.is_empty());
         assert!(config.servers.is_empty());
         assert!(config.settings.is_empty());
         assert_eq!(config.scheme, None);
@@ -232,12 +237,14 @@ mod tests {
             r#"{
                 "dark": true,
                 "theme": { "function": { "bold": true } },
+                "themes": { "rust": { "macro": { "italic": true } } },
                 "servers": { "python": ["pylsp"], "markdown": null }
             }"#,
         )
         .unwrap();
         assert_eq!(config.dark, Some(true));
         assert!(config.theme.unwrap().get().contains("function"));
+        assert!(config.themes["rust"].get().contains("macro"));
         assert_eq!(config.servers["python"], Some(vec!["pylsp".to_owned()]));
         assert_eq!(config.servers["markdown"], None);
     }

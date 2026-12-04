@@ -15,6 +15,7 @@ use lsp_types::{
     WorkDoneProgressParams,
 };
 use serde::{Deserialize, Serialize};
+use sourceview::prelude::*;
 
 use super::client::Error;
 use super::document::Document;
@@ -295,7 +296,8 @@ impl Highlighter {
     }
 
     /// The tag for tokens of type `kind` with `modifiers`, as an index into
-    /// and bits for `legend`, if the theme styles them.
+    /// and bits for `legend`, if the themes for the document's language
+    /// style them.
     fn tag(
         &self,
         document: &Document,
@@ -310,7 +312,13 @@ impl Highlighter {
                 .filter(|&(bit, _)| bit < 32 && modifiers & (1 << bit) != 0)
                 .map(|(_, modifier)| SemanticTokenModifier::as_str(modifier))
                 .collect();
-            let look = theme::look(kind.as_str(), &modifiers);
+            // As servers name the file's language, then as GtkSourceView
+            // does, which can tell apart, say, C's headers from its sources.
+            let source = document.buffer().language().map(|language| language.id());
+            let languages: Vec<&str> = std::iter::once(document.language())
+                .chain(source.as_deref())
+                .collect();
+            let look = theme::look(&languages, kind.as_str(), &modifiers);
             (!look.is_plain()).then(|| self.tag_for(document, look))
         });
         tag.clone()
