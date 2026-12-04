@@ -73,6 +73,14 @@ pub fn show(win: &Window) {
         refresh,
         move |_| refresh()
     ));
+    // Escape closes, though the entry takes it for itself, to clear its text.
+    entry.connect_stop_search(glib::clone!(
+        #[weak]
+        dialog,
+        move |_| {
+            dialog.close();
+        }
+    ));
     // The arrow keys choose while the text keeps the focus, and Enter opens.
     entry.add_controller(arrows(&list, &entry));
     entry.connect_activate(glib::clone!(
