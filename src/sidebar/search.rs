@@ -853,8 +853,11 @@ impl Search {
         // Only so many matches are found in the project, which would be all
         // that are replaced.
         let too_many = imp.all.is_active() && whole && matches > scan::LIMIT;
-        imp.replace
-            .set_sensitive(!searching && matches > 0 && replacement_error.is_none() && !too_many);
+        let replaces = !searching && matches > 0 && replacement_error.is_none();
+        imp.replace.set_sensitive(replaces && !too_many);
+        // All is greyed out with Replace, but for too many matches to replace
+        // them all, when unticking it is the way to replace one.
+        imp.all.set_sensitive(replaces);
         let label = match (matches, files) {
             _ if imp.picking.get() && imp.looking.get() => "Looking…".to_owned(),
             _ if imp.picking.get() => imp.note.get().to_owned(),

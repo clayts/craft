@@ -67,6 +67,17 @@ impl Search {
         self.refresh();
     }
 
+    /// Shows the page with the symbol at `editor`'s cursor picked, as if
+    /// clicked, should its server say there is one there.
+    pub fn find_symbol(&self, editor: &Editor) {
+        let imp = self.imp();
+        // Another symbol, if one is picked, goes first.
+        imp.pick.set_active(false);
+        self.reveal();
+        imp.pick.set_active(true);
+        self.pick(editor, &editor.cursor());
+    }
+
     /// Picks the symbol at `iter`, clicked in `editor`, as its server says
     /// what it is and where it starts, or says that there is none there.
     pub(super) fn pick(&self, editor: &Editor, iter: &gtk::TextIter) {
@@ -139,7 +150,6 @@ impl Search {
         };
         imp.entry.set_sensitive(true);
         imp.options.set_sensitive(true);
-        imp.all.set_sensitive(true);
         imp.all.set_active(symbol.all);
         imp.entry.set_text(&symbol.text);
         drop(symbol);

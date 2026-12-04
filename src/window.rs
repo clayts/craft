@@ -482,6 +482,14 @@ impl Window {
         Some(tab)
     }
 
+    /// Shows the find page with the symbol at the selected tab's cursor
+    /// picked, to list its references and rename it.
+    fn find_symbol(&self) {
+        if let Some(editor) = self.current_editor() {
+            self.imp().search.find_symbol(&editor);
+        }
+    }
+
     /// Whether the window's editors wrap long lines.
     fn wraps_lines(&self) -> bool {
         (self.lookup_action("wrap-lines"))
@@ -773,6 +781,7 @@ impl Window {
             "win.replace",
             "win.find-next",
             "win.find-previous",
+            "win.find-symbol",
         ] {
             self.action_set_enabled(action, editing);
         }
@@ -1172,6 +1181,7 @@ const ACTIONS: &[Action] = &[
         Some("<Control>l"),
     ),
     ("win.find-references", references::find, Some("<Control>e")),
+    ("win.find-symbol", Window::find_symbol, None),
     ("win.rename", rename::rename, Some("<Control>r")),
     (
         "win.find",

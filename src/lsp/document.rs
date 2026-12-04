@@ -777,6 +777,15 @@ impl Document {
         self.takes(|capabilities| on(capabilities.document_formatting_provider.as_ref()))
     }
 
+    /// Whether the server says what symbol is somewhere and where it is
+    /// referred to, for the find page to pick it and list its references.
+    pub fn finds_symbols(&self) -> bool {
+        self.takes(|capabilities| {
+            on(capabilities.rename_provider.as_ref())
+                && on(capabilities.references_provider.as_ref())
+        })
+    }
+
     pub fn finds_definitions(&self) -> bool {
         self.takes(|capabilities| on(capabilities.definition_provider.as_ref()))
     }

@@ -429,12 +429,16 @@ impl Editor {
     fn menu_opening(&self) {
         let imp = self.imp();
         let definitions = self.finds_definitions();
+        let symbols = (self.document()).is_some_and(|document| document.finds_symbols());
         let formats = (self.document()).is_some_and(|document| document.formats());
         let actions = (self.document()).is_some_and(|document| document.offers_code_actions());
         if let (Some(section), Some(offered)) = (imp.server_section.get(), imp.code_actions.get()) {
             section.remove_all();
             if definitions {
                 section.append_item(&menu_item("Go to _Definition", "win.go-to-definition"));
+            }
+            if symbols {
+                section.append_item(&menu_item("Find _Symbol", "win.find-symbol"));
             }
             if formats {
                 section.append_item(&menu_item("_Format", "win.format"));
