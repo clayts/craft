@@ -27,13 +27,15 @@
           inputsFrom = [ self.packages.${pkgs.stdenv.hostPlatform.system}.default ];
           # With language servers for each kind of file in the project: Rust,
           # Nix, TOML, CSS and JSON.
-          packages = [
-            pkgs.clippy
-            pkgs.nixd
-            pkgs.rustfmt
-            pkgs.rust-analyzer
-            pkgs.taplo
-            pkgs.vscode-langservers-extracted
+          packages = with pkgs; [
+            clippy
+            nixd
+            nixfmt
+            rustfmt
+            rust-analyzer
+            taplo
+            vscode-langservers-extracted
+            lemminx
           ];
           env.RUST_SRC_PATH = "${pkgs.rustPlatform.rustLibSrc}";
           # Find GTK's GSettings schemas under `cargo run`, as the package's
