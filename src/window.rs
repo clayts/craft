@@ -32,7 +32,7 @@ mod imp {
     use gtk::{gio, glib};
 
     use super::notices::Notices;
-    use super::{ACTIONS, Listener, Tab, main_menu, recent, shortcuts};
+    use super::{ACTIONS, CAPTURED, Listener, Tab, main_menu, recent, shortcuts};
     use crate::editor::Editor;
     use crate::lsp;
     use crate::sidebar::Sidebar;
@@ -121,6 +121,17 @@ mod imp {
             obj.set_content(Some(&self.toasts));
 
             self.connect_tabs();
+            // Shortcuts that text views would take for themselves, as they
+            // take Ctrl+Enter to start a line, are the window's first.
+            let captured = gtk::ShortcutController::new();
+            captured.set_propagation_phase(gtk::PropagationPhase::Capture);
+            for (name, accel) in shortcuts().filter(|(name, _)| CAPTURED.contains(name)) {
+                captured.add_shortcut(gtk::Shortcut::new(
+                    gtk::ShortcutTrigger::parse_string(accel),
+                    Some(gtk::NamedAction::new(name)),
+                ));
+            }
+            obj.add_controller(captured);
             let notices = Notices::new(&self.toasts);
             for error in crate::take_config_errors() {
                 notices.failed("config.json", &error);
@@ -350,9 +361,15 @@ impl Window {
         if let Some(tab) = win.upgrade()?.select(&file) {
             return Some(tab);
         }
-        // An image by its name, or any file that is not text but is one.
-        let result = if Viewer::shows(&file) {
-            Viewer::open(file.clone()).await.map(Tab::Viewer)
+        // An image by its name, unless it cannot be decoded, as an SVG file
+        // cannot without librsvg, or any file that is not text but is one.
+        let viewed = if Viewer::shows(&file) {
+            Viewer::open(file.clone()).await.ok()
+        } else {
+            None
+        };
+        let result = if let Some(viewer) = viewed {
+            Ok(Tab::Viewer(viewer))
         } else {
             match Editor::open(file.clone()).await {
                 Err(err) if err.matches(gio::IOErrorEnum::InvalidData) => {
@@ -493,22 +510,25 @@ impl Window {
             .select_folder(Some(self), gio::Cancellable::NONE, move |result| {
                 let Some(win) = win.upgrade() else { return };
                 match result {
-                    Ok(folder) => {
-                        // In a new window, unless this one has nothing open.
-                        let window = if win.project().is_none() && win.imp().tabs.n_pages() == 0 {
-                            win
-                        } else {
-                            Self::new(&win.application().expect("windows belong to the app"))
-                        };
-                        window.set_project(&folder);
-                        window.present();
-                    }
+                    Ok(folder) => win.open_project(&folder),
                     Err(err) if !err.matches(gtk::DialogError::Dismissed) => {
                         win.toast(&format!("Could not open folder: {}", err.message()));
                     }
                     Err(_) => {}
                 }
             });
+    }
+
+    /// Opens `folder` as a project in a new window, unless this one has
+    /// nothing open.
+    pub fn open_project(&self, folder: &gio::File) {
+        let window = if self.project().is_none() && self.imp().tabs.n_pages() == 0 {
+            self.clone()
+        } else {
+            Self::new(&self.application().expect("windows belong to the app"))
+        };
+        window.set_project(folder);
+        window.present();
     }
 
     /// Saves the selected tab, asking where if `choose` says so or it is new.
@@ -605,6 +625,13 @@ impl Window {
                 }
             }
         });
+    }
+
+    /// Has the selected tab's server format its file.
+    fn format(&self) {
+        if let Some(editor) = self.current_editor() {
+            glib::spawn_future_local(async move { editor.format().await });
+        }
     }
 
     fn close_tab(&self) {
@@ -726,6 +753,7 @@ impl Window {
             "win.save",
             "win.save-as",
             "win.go-to-definition",
+            "win.format",
             "win.go-to-line",
             "win.rename",
             "win.find-references",
@@ -1103,7 +1131,12 @@ const ACTIONS: &[Action] = &[
         Some("<Control><Shift>n"),
     ),
     ("win.open-folder", Window::open_folder, None),
-    ("win.launch-terminal", Window::launch_terminal, None),
+    ("win.open-recent", recent::show, None),
+    (
+        "win.launch-terminal",
+        Window::launch_terminal,
+        Some("<Control>Return"),
+    ),
     ("win.save", |win| win.save(false), Some("<Control>s")),
     (
         "win.save-as",
@@ -1119,6 +1152,7 @@ const ACTIONS: &[Action] = &[
         Window::go_to_definition,
         Some("<Control>d"),
     ),
+    ("win.format", Window::format, None),
     ("win.quick-open", quick_open::show, Some("<Control>o")),
     (
         "win.go-to-line",
@@ -1159,6 +1193,9 @@ const ACTIONS: &[Action] = &[
     ),
 ];
 
+/// The actions whose shortcuts the window takes before its text views.
+const CAPTURED: &[&str] = &["win.launch-terminal"];
+
 /// The window's shortcuts, by action: those of [`ACTIONS`], and F11 for
 /// fullscreen.
 fn shortcuts() -> impl Iterator<Item = (&'static str, &'static str)> {
@@ -1184,6 +1221,7 @@ fn main_menu() -> gio::Menu {
         &[
             ("New Window", "win.new-window"),
             ("Open Folder…", "win.open-folder"),
+            ("Open Recent…", "win.open-recent"),
             ("Open File…", "win.quick-open"),
             ("Launch Terminal", "win.launch-terminal"),
         ],

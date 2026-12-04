@@ -8,6 +8,10 @@ use gtk::{gdk, gio, glib};
 use crate::editor::MAX_SIZE;
 use crate::ui::display_name;
 
+/// How large, in pixels at the most each way, vector images are drawn, to
+/// be scaled down to fit the tab.
+const VECTOR_SIZE: i32 = 1024;
+
 mod imp {
     use std::cell::RefCell;
     use std::marker::PhantomData;
@@ -88,14 +92,14 @@ glib::wrapper! {
 
 impl Viewer {
     /// Whether `file` is an image to view rather than text to edit, by its
-    /// name. SVG images are XML, and so code, to be edited.
+    /// name.
     pub fn shows(file: &gio::File) -> bool {
         let Some(name) = file.basename() else {
             return false;
         };
         let (kind, _) = gio::content_type_guess(Some(name), None::<&[u8]>);
         let mime = gio::content_type_get_mime_type(&kind);
-        mime.is_some_and(|mime| mime.starts_with("image/") && mime != "image/svg+xml")
+        mime.is_some_and(|mime| mime.starts_with("image/"))
     }
 
     /// Reads the image in `file` into a new viewer.
@@ -107,13 +111,12 @@ impl Viewer {
         Ok(viewer)
     }
 
-    /// Says the image's size as the pointer rests on it.
+    /// Says the image's size as the pointer rests on it, unless it is drawn
+    /// at any size.
     fn update_tooltip(&self, texture: &gdk::Texture) {
-        self.imp().picture.set_tooltip_text(Some(&format!(
-            "{} × {} pixels",
-            texture.width(),
-            texture.height()
-        )));
+        let size = (!is_vector(&self.file()))
+            .then(|| format!("{} × {} pixels", texture.width(), texture.height()));
+        self.imp().picture.set_tooltip_text(size.as_deref());
     }
 
     /// Watches the file for other programs' changes.
@@ -174,12 +177,38 @@ async fn load(file: &gio::File) -> Result<gdk::Texture, glib::Error> {
     let (bytes, _) = file.load_contents_future().await?;
     let bytes = glib::Bytes::from_owned(bytes);
     let name = display_name(file);
-    gio::spawn_blocking(move || gdk::Texture::from_bytes(&bytes))
-        .await
-        .unwrap_or_else(|_| {
-            Err(glib::Error::new(
-                gio::IOErrorEnum::Failed,
-                &format!("Could not decode “{name}”"),
-            ))
+    let vector = is_vector(file);
+    gio::spawn_blocking(move || {
+        if vector {
+            // Drawn large, as it can be, rather than at its own size, often
+            // that of an icon.
+            let stream = gio::MemoryInputStream::from_bytes(&bytes);
+            let pixbuf = gtk::gdk_pixbuf::Pixbuf::from_stream_at_scale(
+                &stream,
+                VECTOR_SIZE,
+                VECTOR_SIZE,
+                true,
+                gio::Cancellable::NONE,
+            )?;
+            Ok(gdk::Texture::for_pixbuf(&pixbuf))
+        } else {
+            gdk::Texture::from_bytes(&bytes)
+        }
+    })
+    .await
+    .unwrap_or_else(|_| {
+        Err(glib::Error::new(
+            gio::IOErrorEnum::Failed,
+            &format!("Could not decode “{name}”"),
+        ))
+    })
+}
+
+/// Whether `file` is a vector image, by its name, to be drawn at any size.
+fn is_vector(file: &gio::File) -> bool {
+    (file.basename().as_deref())
+        .and_then(std::path::Path::extension)
+        .is_some_and(|extension| {
+            extension.eq_ignore_ascii_case("svg") || extension.eq_ignore_ascii_case("svgz")
         })
 }

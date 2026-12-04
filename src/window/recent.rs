@@ -1,5 +1,5 @@
 //! Projects opened lately, kept in GTK's list of recently used files, which
-//! a window offers while it has none open.
+//! a window offers while it has none open, and in a dialog, Open Recent.
 
 use std::cell::Cell;
 
@@ -7,6 +7,7 @@ use adw::prelude::*;
 use gtk::{gio, glib};
 
 use crate::ui::display_name;
+use crate::window::Window;
 
 /// The application the list records the projects as opened by.
 const APP: &str = "Craft";
@@ -63,6 +64,58 @@ pub fn list(open: impl Fn(gio::File) + 'static) -> gtk::ListBox {
         }
     });
     list
+}
+
+/// Shows a dialog of the projects opened lately, opening the one chosen as
+/// Open Folder would.
+pub fn show(win: &Window) {
+    let dialog = adw::Dialog::builder()
+        .title("Open Recent")
+        .content_width(440)
+        .build();
+    let list = list(glib::clone!(
+        #[weak]
+        win,
+        #[weak]
+        dialog,
+        move |folder| {
+            dialog.close();
+            win.open_project(&folder);
+        }
+    ));
+    let empty = adw::StatusPage::builder()
+        .icon_name("document-open-recent-symbolic")
+        .title("No Recent Folders")
+        .css_classes(["compact"])
+        .build();
+    list.bind_property("visible", &empty, "visible")
+        .invert_boolean()
+        .sync_create()
+        .build();
+    let content = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .margin_top(6)
+        .margin_bottom(18)
+        .margin_start(18)
+        .margin_end(18)
+        .build();
+    content.append(&list);
+    content.append(&empty);
+    let view = adw::ToolbarView::builder()
+        .content(
+            &gtk::ScrolledWindow::builder()
+                .hscrollbar_policy(gtk::PolicyType::Never)
+                .propagate_natural_height(true)
+                .child(&content)
+                .build(),
+        )
+        .build();
+    view.add_top_bar(&adw::HeaderBar::new());
+    dialog.set_child(Some(&view));
+    dialog.present(Some(win));
+    if let Some(row) = list.row_at_index(0) {
+        row.grab_focus();
+    }
 }
 
 /// The URIs of the projects opened lately that are still there, latest first.

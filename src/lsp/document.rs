@@ -524,8 +524,7 @@ impl Document {
         tab_size: u32,
         spaces: bool,
     ) -> impl Future<Output = Option<Vec<TextEdit>>> + use<> {
-        let formats =
-            self.takes(|capabilities| on(capabilities.document_formatting_provider.as_ref()));
+        let formats = self.formats();
         let client = Rc::clone(&self.client);
         let params = DocumentFormattingParams {
             text_document: self.identifier(),
@@ -774,6 +773,10 @@ impl Document {
 
     /// Whether the server finds where things are defined, with
     /// [`definition`](Self::definition).
+    pub fn formats(&self) -> bool {
+        self.takes(|capabilities| on(capabilities.document_formatting_provider.as_ref()))
+    }
+
     pub fn finds_definitions(&self) -> bool {
         self.takes(|capabilities| on(capabilities.definition_provider.as_ref()))
     }

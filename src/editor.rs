@@ -2,6 +2,7 @@
 //! document, a stand-in for the file until it is saved as one.
 
 pub mod code_actions;
+pub mod comment;
 pub mod hover;
 pub mod signature;
 
@@ -275,6 +276,23 @@ mod imp {
                 Some(gtk::NamedAction::new("misc.insert-emoji")),
             ));
             view.add_controller(emoji);
+            // Ctrl+/ comments lines, before the view takes it to select all.
+            let comment = gtk::ShortcutController::new();
+            comment.set_propagation_phase(gtk::PropagationPhase::Capture);
+            comment.add_shortcut(gtk::Shortcut::new(
+                gtk::ShortcutTrigger::parse_string("<Control>slash"),
+                Some(gtk::CallbackAction::new(glib::clone!(
+                    #[weak(rename_to = buffer)]
+                    self.buffer,
+                    #[upgrade_or]
+                    glib::Propagation::Proceed,
+                    move |_, _| {
+                        crate::editor::comment::toggle(&buffer);
+                        glib::Propagation::Stop
+                    }
+                ))),
+            ));
+            view.add_controller(comment);
         }
 
         fn file(&self) -> gio::File {
@@ -411,11 +429,15 @@ impl Editor {
     fn menu_opening(&self) {
         let imp = self.imp();
         let definitions = self.finds_definitions();
+        let formats = (self.document()).is_some_and(|document| document.formats());
         let actions = (self.document()).is_some_and(|document| document.offers_code_actions());
         if let (Some(section), Some(offered)) = (imp.server_section.get(), imp.code_actions.get()) {
             section.remove_all();
             if definitions {
                 section.append_item(&menu_item("Go to _Definition", "win.go-to-definition"));
+            }
+            if formats {
+                section.append_item(&menu_item("_Format", "win.format"));
             }
             if actions {
                 section.append_item(&offered.item());
@@ -669,7 +691,7 @@ impl Editor {
 
     /// Has the file's server format it, if it answers in time and the text
     /// has not changed meanwhile.
-    async fn format(&self) {
+    pub async fn format(&self) {
         let Some(document) = self.document() else {
             return;
         };
