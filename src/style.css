@@ -48,6 +48,25 @@ listview.navigation-sidebar > row {
   background-color: currentColor;
 }
 
+/* What servers find wrong is marked, wherever it shows, in the colour that
+   underlines it, which Craft names as the configuration or the colour scheme
+   gives it. */
+.problem-error {
+  color: @problem_error;
+}
+
+.problem-warning {
+  color: @problem_warning;
+}
+
+.problem-information {
+  color: @problem_information;
+}
+
+.problem-hint {
+  color: @problem_hint;
+}
+
 /* How many errors are found, on the Diagnostics button: a small pill in the
    colour of errors, over the button's corner. */
 .badge {
@@ -57,6 +76,6 @@ listview.navigation-sidebar > row {
   min-height: 12px;
   padding: 0 2px;
   border-radius: 6px;
-  background-color: @error_bg_color;
-  color: @error_fg_color;
+  background-color: @problem_error;
+  color: @problem_error_text;
 }

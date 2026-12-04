@@ -110,6 +110,22 @@ impl Underlines {
         }
     }
 
+    /// Named colours for style sheets: `problem_error`, `problem_warning`,
+    /// `problem_information` and `problem_hint`, and `problem_error_text`
+    /// for text on the colour of errors.
+    fn css(&self) -> String {
+        let mut css = String::new();
+        let mut define = |name: &str, color: gdk::RGBA| {
+            let _ = writeln!(css, "@define-color problem_{name} {};", color.to_str());
+        };
+        define("error", self.error);
+        define("warning", self.warning);
+        define("information", self.information);
+        define("hint", self.hint);
+        define("error_text", text_on(self.error));
+        css
+    }
+
     /// The colour that underlines a problem of `severity`.
     pub fn of(&self, severity: DiagnosticSeverity) -> gdk::RGBA {
         match severity {
@@ -118,6 +134,46 @@ impl Underlines {
             DiagnosticSeverity::INFORMATION => self.information,
             _ => self.hint,
         }
+    }
+}
+
+/// Has `display`'s widgets show problems in the colours that underline them,
+/// in light and dark styles, as `style.css` asks with the colours
+/// [`Underlines::css`] names.
+pub fn provide_colors(display: &gdk::Display) {
+    let provider = gtk::CssProvider::new();
+    let load = move |provider: &gtk::CssProvider| {
+        provider.load_from_string(&Underlines::current().css());
+    };
+    load(&provider);
+    gtk::style_context_add_provider_for_display(
+        display,
+        &provider,
+        gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+    );
+    // For as long as Craft runs.
+    adw::StyleManager::default().connect_dark_notify(move |_| load(&provider));
+}
+
+/// The colour of text that shows clearly on `background`: nearly black on
+/// light colours, and white on dark ones.
+fn text_on(background: gdk::RGBA) -> gdk::RGBA {
+    // Relative luminance, as WCAG defines it.
+    let linear = |channel: f32| {
+        if channel <= 0.04045 {
+            channel / 12.92
+        } else {
+            ((channel + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    let luminance = 0.2126 * linear(background.red())
+        + 0.7152 * linear(background.green())
+        + 0.0722 * linear(background.blue());
+    // Where black and white contrast with it equally.
+    if luminance > 0.179 {
+        gdk::RGBA::new(0.0, 0.0, 0.0, 0.8)
+    } else {
+        gdk::RGBA::WHITE
     }
 }
 
@@ -143,6 +199,14 @@ fn color(scheme: &sourceview::StyleScheme, id: &str) -> Option<gdk::RGBA> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn text_shows_on_problems_colours() {
+        assert_eq!(text_on(ERROR), gdk::RGBA::WHITE);
+        assert_eq!(text_on(rgba("#c01c28")), gdk::RGBA::WHITE);
+        assert_eq!(text_on(rgba("#f5c211")).red(), 0.0);
+        assert_eq!(text_on(rgba("white")).red(), 0.0);
+    }
     use crate::ui::with_gtk;
 
     fn rgba(color: &str) -> gdk::RGBA {

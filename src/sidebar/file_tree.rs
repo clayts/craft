@@ -80,14 +80,13 @@ impl Marks {
     /// Shows `dot` in the colour of the worst found in the file or folder at
     /// `uri`, or hides it.
     fn mark(&self, dot: &gtk::Widget, uri: &str) {
-        let class = match self.0.worst.borrow().get(uri) {
-            Some(&DiagnosticSeverity::ERROR) => "error",
-            Some(&DiagnosticSeverity::WARNING) => "warning",
-            _ => {
-                dot.set_visible(false);
-                return;
-            }
+        let worst = self.0.worst.borrow().get(uri).copied();
+        let Some(severity @ (DiagnosticSeverity::ERROR | DiagnosticSeverity::WARNING)) = worst
+        else {
+            dot.set_visible(false);
+            return;
         };
+        let class = crate::sidebar::diagnostics::severity_class(severity);
         dot.set_css_classes(&["problem-dot", class]);
         dot.set_visible(true);
     }

@@ -53,6 +53,7 @@ fn startup(app: &adw::Application) {
             &style,
             gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
         );
+        scheme::provide_colors(&display);
     }
     // Closing each window, rather than quitting outright, lets windows with
     // unsaved changes ask first.

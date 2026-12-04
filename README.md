@@ -121,6 +121,8 @@ optional:
   `error`, `warning`, `information` or `hint`. Each is a colour, as CSS writes
   it, or `light` and `dark` ones, either of which may be left out. Errors and
   warnings otherwise take their colours from the scheme's own, if it has any.
+  Problems' icons, the file tree's dots and the count of errors take the same
+  colours.
 
 ## Licence
 

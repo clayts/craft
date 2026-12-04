@@ -208,14 +208,25 @@ fn source(diagnostic: &Diagnostic) -> Option<String> {
     }
 }
 
-/// The icon for how bad a problem is, and its style class, for its colour:
-/// a hint's is dimmed, as its underline is faint.
+/// The icon for how bad a problem is, and its style class, for its colour,
+/// that of its underline.
 pub fn severity_icon(severity: DiagnosticSeverity) -> (&'static str, &'static str) {
+    let icon = match severity {
+        DiagnosticSeverity::ERROR => "dialog-error-symbolic",
+        DiagnosticSeverity::WARNING => "dialog-warning-symbolic",
+        _ => "dialog-information-symbolic",
+    };
+    (icon, severity_class(severity))
+}
+
+/// The style class giving something the colour that underlines problems of
+/// `severity`.
+pub fn severity_class(severity: DiagnosticSeverity) -> &'static str {
     match severity {
-        DiagnosticSeverity::ERROR => ("dialog-error-symbolic", "error"),
-        DiagnosticSeverity::WARNING => ("dialog-warning-symbolic", "warning"),
-        DiagnosticSeverity::HINT => ("dialog-information-symbolic", "dim-label"),
-        _ => ("dialog-information-symbolic", "accent"),
+        DiagnosticSeverity::ERROR => "problem-error",
+        DiagnosticSeverity::WARNING => "problem-warning",
+        DiagnosticSeverity::INFORMATION => "problem-information",
+        _ => "problem-hint",
     }
 }
 
