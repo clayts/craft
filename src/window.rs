@@ -32,7 +32,9 @@ mod imp {
     use gtk::{gio, glib};
 
     use super::notices::Notices;
-    use super::{ACTIONS, CAPTURED, Listener, Tab, main_menu, recent, shortcuts};
+    use super::{
+        ACTIONS, CAPTURED, Listener, Tab, main_menu, recent, shortcuts, wrap_lines, wrap_mode,
+    };
     use crate::editor::Editor;
     use crate::lsp;
     use crate::sidebar::Sidebar;
@@ -120,6 +122,7 @@ mod imp {
                 .unwrap_or_else(|_| unreachable!("the sidebar is made once"));
             obj.set_content(Some(&self.toasts));
 
+            obj.add_action(&wrap_lines(&obj));
             self.connect_tabs();
             // Shortcuts that text views would take for themselves, as they
             // take Ctrl+Enter to start a line, are the window's first.
@@ -201,6 +204,7 @@ mod imp {
                 move |_, page, _| {
                     if let Some(editor) = Tab::of(page).editor() {
                         obj.imp().servers.attach(editor);
+                        editor.view().set_wrap_mode(wrap_mode(obj.wraps_lines()));
                     }
                 }
             ));
@@ -476,6 +480,14 @@ impl Window {
         let tab = self.tabs().find(|tab| tab.file().equal(file))?;
         tabs.set_selected_page(&tabs.page(tab.widget()));
         Some(tab)
+    }
+
+    /// Whether the window's editors wrap long lines.
+    fn wraps_lines(&self) -> bool {
+        (self.lookup_action("wrap-lines"))
+            .and_then(|action| action.state())
+            .and_then(|state| state.get())
+            .unwrap_or(crate::config::get().wrap_lines)
     }
 
     /// The tab editing `file`, if there is one.
@@ -1204,6 +1216,40 @@ fn shortcuts() -> impl Iterator<Item = (&'static str, &'static str)> {
         .chain([("win.fullscreen", "F11")])
 }
 
+/// The window's `wrap-lines` action, which turns the wrapping of long lines
+/// on or off in its editors, starting as `config.json` says.
+fn wrap_lines(win: &Window) -> gio::SimpleAction {
+    let action = gio::SimpleAction::new_stateful(
+        "wrap-lines",
+        None,
+        &crate::config::get().wrap_lines.to_variant(),
+    );
+    action.connect_activate(glib::clone!(
+        #[weak]
+        win,
+        move |action, _| {
+            let wraps = !action
+                .state()
+                .and_then(|state| state.get())
+                .unwrap_or(false);
+            action.set_state(&wraps.to_variant());
+            for editor in win.editors() {
+                editor.view().set_wrap_mode(wrap_mode(wraps));
+            }
+        }
+    ));
+    action
+}
+
+/// How text views wrap their lines, if they `wrap`.
+fn wrap_mode(wrap: bool) -> gtk::WrapMode {
+    if wrap {
+        gtk::WrapMode::WordChar
+    } else {
+        gtk::WrapMode::None
+    }
+}
+
 /// A menu item for the window's `action`, labelled `label`, with its
 /// shortcut, if it has one, beside it.
 pub fn menu_item(label: &str, action: &str) -> gio::MenuItem {
@@ -1237,7 +1283,10 @@ fn main_menu() -> gio::Menu {
             ("Find in Project…", "win.find-in-project"),
             ("Replace in Project…", "win.replace-in-project"),
         ],
-        &[("Fullscreen", "win.fullscreen")],
+        &[
+            ("Wrap Lines", "win.wrap-lines"),
+            ("Fullscreen", "win.fullscreen"),
+        ],
         &[("About Craft", "win.about")],
     ];
     for items in sections {

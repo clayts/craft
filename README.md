@@ -82,6 +82,7 @@ optional:
   "dark": true,
   "scheme": "solarized-light",
   "grid": true,
+  "wrap_lines": true,
   "format_on_save": false,
   "signature_help": false,
   "servers": {
@@ -116,6 +117,8 @@ optional:
   Otherwise `{ "light": "kate", "dark": "oblivion" }` names one for each
   style, and a scheme left out is the default.
 - `grid` shows the text over a grid, as on squared paper.
+- `wrap_lines`, off unless `true`, has windows open with long lines wrapped.
+  Wrap Lines in the main menu turns wrapping on or off for a window.
 - `format_on_save`, on unless `false`, has the language server format a file
   as it is saved.
 - `signature_help`, on unless `false`, shows what a call takes as you type its

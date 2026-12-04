@@ -31,12 +31,16 @@ pub fn error() -> Option<&'static str> {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[expect(clippy::struct_excessive_bools, reason = "settings that are on or off")]
 pub struct Config {
     /// A dark or light style in place of the system's.
     pub dark: Option<bool>,
     /// Whether text shows over a grid, as on squared paper.
     #[serde(default)]
     pub grid: bool,
+    /// Whether editors wrap long lines from the start.
+    #[serde(default)]
+    pub wrap_lines: bool,
     /// Whether saving has the file's language server format it first.
     #[serde(default = "yes")]
     pub format_on_save: bool,
@@ -193,6 +197,8 @@ mod tests {
         assert_eq!(config.scheme, None);
         assert_eq!(config.underlines.error, None);
         assert!(config.format_on_save);
+        assert!(!config.wrap_lines);
+        assert!(parse(r#"{ "wrap_lines": true }"#).unwrap().wrap_lines);
         assert!(
             !parse(r#"{ "format_on_save": false }"#)
                 .unwrap()
