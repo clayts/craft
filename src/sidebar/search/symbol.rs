@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use adw::prelude::*;
 use adw::subclass::prelude::*;
 use gtk::{gio, glib};
-use lsp_types::Location;
+use lsp_types::{Location, Range};
 use sourceview::prelude::*;
 
 use super::scan::Hit;
@@ -159,7 +159,8 @@ impl Search {
     }
 
     /// Lists the symbol's references, as its server finds them, and where it
-    /// is defined, should the server leave that out of them, with their
+    /// is defined and where it was picked, should the server leave those out
+    /// of them, as servers leave out a definition picked there, with their
     /// lines' text, or lets it go, should its tab have closed.
     pub(super) fn find_references(&self) {
         let imp = self.imp();
@@ -173,9 +174,19 @@ impl Search {
                     let at = editor.buffer().iter_at_mark(&symbol.mark);
                     let (references, definitions) =
                         (document.references(&at), document.definitions(&at));
+                    // Where it was picked, which is where it is defined
+                    // should servers find no definition, as there.
+                    let mut end = at;
+                    end.forward_chars(i32::try_from(symbol.name.chars().count()).unwrap_or(0));
+                    let encoding = document.encoding();
+                    let picked = Location {
+                        uri: document.uri().clone(),
+                        range: Range::new(encoding.position(&at), encoding.position(&end)),
+                    };
                     let request = async move {
-                        let (references, definitions) =
+                        let (references, mut definitions) =
                             futures_util::future::join(references, definitions).await;
+                        definitions.push(picked);
                         with_definitions(references.unwrap_or_default(), definitions)
                     };
                     (request, document.encoding())

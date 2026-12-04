@@ -170,7 +170,7 @@ impl Document {
         &self.client
     }
 
-    pub(super) fn uri(&self) -> &Uri {
+    pub fn uri(&self) -> &Uri {
         &self.uri
     }
 
