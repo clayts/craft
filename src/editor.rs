@@ -449,6 +449,15 @@ impl Editor {
         }
     }
 
+    /// Wraps long lines at the view's edge, or lets them run past it.
+    pub fn set_wrap(&self, wrap: bool) {
+        self.imp().view.set_wrap_mode(if wrap {
+            gtk::WrapMode::WordChar
+        } else {
+            gtk::WrapMode::None
+        });
+    }
+
     pub fn buffer(&self) -> sourceview::Buffer {
         self.imp().buffer.clone()
     }

@@ -121,6 +121,20 @@ mod imp {
             obj.set_content(Some(&self.toasts));
 
             self.connect_tabs();
+            // Line Wrap, a check in the menu, for every tab of the window.
+            let wrap = gio::SimpleAction::new_stateful("line-wrap", None, &false.to_variant());
+            wrap.connect_activate(glib::clone!(
+                #[weak]
+                obj,
+                move |wrap, _| {
+                    let on = !wrap.state().and_then(|state| state.get()).unwrap_or(false);
+                    wrap.set_state(&on.to_variant());
+                    for editor in obj.editors() {
+                        editor.set_wrap(on);
+                    }
+                }
+            ));
+            obj.add_action(&wrap);
             // Shortcuts that text views would take for themselves, as they
             // take Ctrl+Enter to start a line, are the window's first.
             let captured = gtk::ShortcutController::new();
@@ -201,6 +215,7 @@ mod imp {
                 move |_, page, _| {
                     if let Some(editor) = Tab::of(page).editor() {
                         obj.imp().servers.attach(editor);
+                        editor.set_wrap(obj.wraps());
                     }
                 }
             ));
@@ -517,6 +532,14 @@ impl Window {
                     Err(_) => {}
                 }
             });
+    }
+
+    /// Whether Line Wrap is on.
+    fn wraps(&self) -> bool {
+        (self.lookup_action("line-wrap"))
+            .and_then(|wrap| wrap.state())
+            .and_then(|state| state.get())
+            .unwrap_or(false)
     }
 
     /// Opens `folder` as a project in a new window, unless this one has
@@ -1237,7 +1260,10 @@ fn main_menu() -> gio::Menu {
             ("Find in Project…", "win.find-in-project"),
             ("Replace in Project…", "win.replace-in-project"),
         ],
-        &[("Fullscreen", "win.fullscreen")],
+        &[
+            ("Line Wrap", "win.line-wrap"),
+            ("Fullscreen", "win.fullscreen"),
+        ],
         &[("About Craft", "win.about")],
     ];
     for items in sections {
