@@ -124,8 +124,8 @@ optional:
 - `width`, 80 unless set, is how many characters wide text should be: a line
   down editors' text marks where it ends.
 - `ruler` gives that line a colour, as CSS writes it, or `light` and `dark`
-  ones, either of which may be left out. It is otherwise a faint shade of
-  black, fainter in the light style.
+  ones, either of which may be left out. It is otherwise the header bar's
+  colour.
 - `format_on_save`, on unless `false`, has the language server format a file
   as it is saved.
 - `signature_help`, on unless `false`, shows what a call takes as you type its

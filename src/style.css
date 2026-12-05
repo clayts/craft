@@ -36,6 +36,12 @@ popover.hover scrolledwindow.undershoot-bottom > undershoot.bottom {
   background: linear-gradient(to top, alpha(@popover_shade_color, 1.5), transparent 8px);
 }
 
+/* The ruler after the configuration's width of text, unless it gives a
+   colour: the header bar's, which, flat, shows the window's. */
+.ruler {
+  color: @window_bg_color;
+}
+
 /* The file tree's rows are closer together than a sidebar's usually are, as
    there are more of them. */
 listview.navigation-sidebar > row {

@@ -1034,9 +1034,16 @@ fn char_width(view: &sourceview::View) -> f64 {
 
 /// `scrolled`, showing `editor`'s view, with a ruler down it after the
 /// configuration's `width` of text, in the colour the configuration gives for
-/// the style, or else a faint shade of black, fainter in the light style.
+/// the style, or else the header bar's.
+///
+/// `GtkSourceView`'s own right margin would take its colour from the scheme,
+/// faded, and shade the text beyond it too.
 fn ruled(editor: &Editor, scrolled: &gtk::ScrolledWindow) -> gtk::Widget {
-    let area = gtk::DrawingArea::builder().can_target(false).build();
+    // Its colour, as the style sheet has it, is the header bar's.
+    let area = gtk::DrawingArea::builder()
+        .can_target(false)
+        .css_classes(["ruler"])
+        .build();
     area.set_draw_func(glib::clone!(
         #[weak]
         editor,
@@ -1051,10 +1058,7 @@ fn ruled(editor: &Editor, scrolled: &gtk::ScrolledWindow) -> gtk::Widget {
             if (0.0..f64::from(width)).contains(&x) {
                 let dark = adw::StyleManager::default().is_dark();
                 let set = (config::get().ruler.as_ref()).and_then(|ruler| ruler.get(dark));
-                let color = match set {
-                    Some(&config::Color(color)) => color,
-                    None => gdk::RGBA::new(0.0, 0.0, 0.0, if dark { 0.3 } else { 0.06 }),
-                };
+                let color = set.map_or_else(|| area.color(), |&config::Color(color)| color);
                 cairo.set_source_rgba(
                     f64::from(color.red()),
                     f64::from(color.green()),
