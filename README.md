@@ -3,6 +3,8 @@
 A minimal code editor for GNOME, written in Rust with GTK 4, libadwaita,
 GtkSourceView and libspelling.
 
+![Craft editing a Rust file, with the project's files in the sidebar and a language server's documentation for a type](data/screenshot.webp)
+
 ## Building
 
 You need Rust 1.92 or newer, and GTK 4.14, libadwaita 1.7, GtkSourceView 5.12
