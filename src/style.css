@@ -7,7 +7,8 @@ textview.searched > text > selection {
 /* Hovers, their arrows included, are grey: a quarter of their text's
    colour over their own, in light and dark style alike, with a popover's
    shadow. Their text is a few pixels within, on their own colour, rounded to
-   fit, and scrolls to its edges, where shadows show that there is more. */
+   fit, and scrolls to its edges, where shadows show that there is more,
+   rounded as it is, so that they do not darken the grey at its corners. */
 popover.hover > contents,
 popover.hover > arrow {
   background-color: @popover_bg_color;
@@ -25,11 +26,13 @@ popover.hover > contents > scrolledwindow {
 
 popover.hover scrolledwindow.undershoot-top > undershoot.top {
   box-shadow: none;
+  border-radius: 13px 13px 0 0;
   background: linear-gradient(to bottom, alpha(@popover_shade_color, 1.5), transparent 8px);
 }
 
 popover.hover scrolledwindow.undershoot-bottom > undershoot.bottom {
   box-shadow: none;
+  border-radius: 0 0 13px 13px;
   background: linear-gradient(to top, alpha(@popover_shade_color, 1.5), transparent 8px);
 }
 
