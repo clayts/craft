@@ -129,6 +129,10 @@ mod imp {
             view.set_smart_backspace(true);
             view.set_smart_home_end(sourceview::SmartHomeEndType::Before);
             view.set_tab_width(4);
+            // A line after the configuration's width of text, shading the
+            // text beyond, in the scheme's colours.
+            view.set_right_margin_position(crate::config::get().width.clamp(1, 1000));
+            view.set_show_right_margin(true);
             if crate::config::get().grid {
                 view.set_background_pattern(sourceview::BackgroundPatternType::Grid);
             }
@@ -153,7 +157,7 @@ mod imp {
                 .vexpand(true)
                 .child(view)
                 .build();
-            column.append(&super::ruled(&obj, &scrolled));
+            column.append(&scrolled);
             obj.set_child(Some(&column));
             crate::editor::signature::attach(&obj);
             // Once the view is in its scrolled window, whose scrolling the
@@ -477,17 +481,6 @@ impl Editor {
     /// A count of the text's changes, to tell whether it has changed since.
     pub fn generation(&self) -> u64 {
         self.imp().generation.get()
-    }
-
-    /// Where, across the editor, the text the configuration's `width` has
-    /// room for ends, as it scrolls.
-    fn width_edge(&self) -> f64 {
-        let imp = self.imp();
-        let view = &imp.view;
-        // Where the text starts, past the gutter and the margin.
-        let (left, _) = view.buffer_to_window_coords(gtk::TextWindowType::Widget, 0, 0);
-        let start = view.iter_location(&imp.buffer.start_iter()).x();
-        f64::from(left + start) + f64::from(config::get().width) * char_width(view)
     }
 
     pub fn cursor(&self) -> gtk::TextIter {
@@ -1024,74 +1017,6 @@ fn scroll_to_selection(view: &sourceview::View) {
     // right as the cursor is beyond the screen's width.
     let across = f64::from(cursor.x()) / f64::from((width - cursor.width()).max(1));
     view.scroll_to_mark(&insert, 0.0, true, across.min(1.0), 0.3);
-}
-
-/// How wide one of `view`'s characters is, as its font is monospaced.
-fn char_width(view: &sourceview::View) -> f64 {
-    let layout = view.create_pango_layout(Some("0000000000"));
-    f64::from(layout.size().0) / f64::from(gtk::pango::SCALE) / 10.0
-}
-
-/// `scrolled`, showing `editor`'s view, with a ruler down it after the
-/// configuration's `width` of text, in the colour the configuration gives for
-/// the style, or else the header bar's.
-///
-/// `GtkSourceView`'s own right margin would take its colour from the scheme,
-/// faded, and shade the text beyond it too.
-fn ruled(editor: &Editor, scrolled: &gtk::ScrolledWindow) -> gtk::Widget {
-    // Its colour, as the style sheet has it, is the header bar's.
-    let area = gtk::DrawingArea::builder()
-        .can_target(false)
-        .css_classes(["ruler"])
-        .build();
-    area.set_draw_func(glib::clone!(
-        #[weak]
-        editor,
-        move |area, cairo, width, height| {
-            #[expect(clippy::cast_possible_truncation, reason = "a place in a window")]
-            let edge = graphene::Point::new(editor.width_edge() as f32, 0.0);
-            let Some(edge) = editor.imp().view.compute_point(area, &edge) else {
-                return;
-            };
-            // On a pixel, to be sharp.
-            let x = f64::from(edge.x()).round();
-            if (0.0..f64::from(width)).contains(&x) {
-                let dark = adw::StyleManager::default().is_dark();
-                let set = (config::get().ruler.as_ref()).and_then(|ruler| ruler.get(dark));
-                let color = set.map_or_else(|| area.color(), |&config::Color(color)| color);
-                cairo.set_source_rgba(
-                    f64::from(color.red()),
-                    f64::from(color.green()),
-                    f64::from(color.blue()),
-                    f64::from(color.alpha()),
-                );
-                cairo.rectangle(x, 0.0, 1.0, f64::from(height));
-                let _ = cairo.fill();
-            }
-        }
-    ));
-    // It moves as the text scrolls across and as the line numbers widen or
-    // narrow, and its colour changes with the style.
-    scrolled.hadjustment().connect_value_changed(glib::clone!(
-        #[weak]
-        area,
-        move |_| area.queue_draw()
-    ));
-    // The line numbers widen and narrow, as lines come and go, as the
-    // buffer changes: drawn once they have, in the same frame.
-    editor.buffer().connect_changed(glib::clone!(
-        #[weak]
-        area,
-        move |_| area.queue_draw()
-    ));
-    adw::StyleManager::default().connect_dark_notify(glib::clone!(
-        #[weak]
-        area,
-        move |_| area.queue_draw()
-    ));
-    let overlay = gtk::Overlay::builder().child(scrolled).build();
-    overlay.add_overlay(&area);
-    overlay.upcast()
 }
 
 #[cfg(test)]

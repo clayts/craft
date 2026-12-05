@@ -38,13 +38,10 @@ pub struct Config {
     /// Whether text shows over a grid, as on squared paper.
     #[serde(default)]
     pub grid: bool,
-    /// How many characters wide an editor's text should be, where the ruler
-    /// shows.
+    /// How many characters wide an editor's text should be, which its right
+    /// margin marks.
     #[serde(default = "eighty")]
     pub width: u32,
-    /// The colour of the ruler after `width` characters, in place of its
-    /// own, in light and dark styles.
-    pub ruler: Option<Shaded<Color>>,
     /// Whether editors wrap long lines from the start.
     #[serde(default)]
     pub wrap_lines: bool,
@@ -210,7 +207,6 @@ mod tests {
         assert!(config.format_on_save);
         assert!(!config.wrap_lines);
         assert_eq!(config.width, 80);
-        assert_eq!(config.ruler, None);
         assert!(parse(r#"{ "wrap_lines": true }"#).unwrap().wrap_lines);
         assert!(
             !parse(r#"{ "format_on_save": false }"#)
@@ -302,11 +298,7 @@ mod tests {
             rgba("rgba(255, 255, 255, 0.5)")
         );
         assert_eq!(underlines.information, None);
-        let config = parse(r##"{ "width": 100, "ruler": { "dark": "#3d3846" } }"##).unwrap();
-        assert_eq!(config.width, 100);
-        let ruler = config.ruler.unwrap();
-        assert_eq!(ruler.get(true).map(|&Color(color)| color), rgba("#3d3846"));
-        assert_eq!(ruler.get(false), None);
+        assert_eq!(parse(r#"{ "width": 100 }"#).unwrap().width, 100);
         let config = parse(r#"{ "scheme": { "light": "kate", "dark": "oblivion" } }"#).unwrap();
         assert_eq!(
             config.scheme.unwrap(),

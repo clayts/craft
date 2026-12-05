@@ -84,7 +84,6 @@ optional:
   "grid": true,
   "wrap_lines": true,
   "width": 100,
-  "ruler": { "light": "#c0bfbc", "dark": "#3d3846" },
   "format_on_save": false,
   "signature_help": false,
   "servers": {
@@ -121,11 +120,9 @@ optional:
 - `grid` shows the text over a grid, as on squared paper.
 - `wrap_lines`, off unless `true`, has windows open with long lines wrapped.
   Wrap Lines in the main menu turns wrapping on or off for a window.
-- `width`, 80 unless set, is how many characters wide text should be: a line
-  down editors' text marks where it ends.
-- `ruler` gives that line a colour, as CSS writes it, or `light` and `dark`
-  ones, either of which may be left out. It is otherwise the header bar's
-  colour.
+- `width`, 80 unless set, is how many characters wide text should be, up to
+  1000: a line down editors' text marks where it ends, and the text beyond is
+  shaded, in the scheme's colours.
 - `format_on_save`, on unless `false`, has the language server format a file
   as it is saved.
 - `signature_help`, on unless `false`, shows what a call takes as you type its
