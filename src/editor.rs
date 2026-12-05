@@ -1033,21 +1033,14 @@ fn char_width(view: &sourceview::View) -> f64 {
 }
 
 /// `scrolled`, showing `editor`'s view, with a ruler down it after the
-/// configuration's `width` of text, in the colour it gives for the style, if
-/// it gives one.
+/// configuration's `width` of text: black in the dark style, and light grey,
+/// Adwaita's, in the light one.
 fn ruled(editor: &Editor, scrolled: &gtk::ScrolledWindow) -> gtk::Widget {
-    let Some(ruler) = &config::get().ruler else {
-        return scrolled.clone().upcast();
-    };
     let area = gtk::DrawingArea::builder().can_target(false).build();
     area.set_draw_func(glib::clone!(
         #[weak]
         editor,
         move |area, cairo, width, height| {
-            let dark = adw::StyleManager::default().is_dark();
-            let Some(&config::Color(color)) = ruler.get(dark) else {
-                return;
-            };
             #[expect(clippy::cast_possible_truncation, reason = "a place in a window")]
             let edge = graphene::Point::new(editor.width_edge() as f32, 0.0);
             let Some(edge) = editor.imp().view.compute_point(area, &edge) else {
@@ -1056,12 +1049,12 @@ fn ruled(editor: &Editor, scrolled: &gtk::ScrolledWindow) -> gtk::Widget {
             // On a pixel, to be sharp.
             let x = f64::from(edge.x()).round();
             if (0.0..f64::from(width)).contains(&x) {
-                cairo.set_source_rgba(
-                    f64::from(color.red()),
-                    f64::from(color.green()),
-                    f64::from(color.blue()),
-                    f64::from(color.alpha()),
-                );
+                if adw::StyleManager::default().is_dark() {
+                    cairo.set_source_rgb(0.0, 0.0, 0.0);
+                } else {
+                    // #deddda
+                    cairo.set_source_rgb(0.871, 0.867, 0.855);
+                }
                 cairo.rectangle(x, 0.0, 1.0, f64::from(height));
                 let _ = cairo.fill();
             }

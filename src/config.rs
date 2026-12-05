@@ -42,9 +42,6 @@ pub struct Config {
     /// shows.
     #[serde(default = "eighty")]
     pub width: u32,
-    /// The colour of a ruler down an editor's text after `width` characters,
-    /// if it shows one.
-    pub ruler: Option<Shaded<Color>>,
     /// Whether editors wrap long lines from the start.
     #[serde(default)]
     pub wrap_lines: bool,
@@ -210,7 +207,6 @@ mod tests {
         assert!(config.format_on_save);
         assert!(!config.wrap_lines);
         assert_eq!(config.width, 80);
-        assert_eq!(config.ruler, None);
         assert!(parse(r#"{ "wrap_lines": true }"#).unwrap().wrap_lines);
         assert!(
             !parse(r#"{ "format_on_save": false }"#)
@@ -302,12 +298,7 @@ mod tests {
             rgba("rgba(255, 255, 255, 0.5)")
         );
         assert_eq!(underlines.information, None);
-        let config = parse(r#"{ "width": 100, "ruler": "rgba(0, 0, 0, 0.05)" }"#).unwrap();
-        assert_eq!(config.width, 100);
-        assert_eq!(
-            config.ruler.unwrap().get(true).map(|&Color(color)| color),
-            rgba("rgba(0, 0, 0, 0.05)")
-        );
+        assert_eq!(parse(r#"{ "width": 100 }"#).unwrap().width, 100);
         let config = parse(r#"{ "scheme": { "light": "kate", "dark": "oblivion" } }"#).unwrap();
         assert_eq!(
             config.scheme.unwrap(),
