@@ -38,6 +38,13 @@ pub struct Config {
     /// Whether text shows over a grid, as on squared paper.
     #[serde(default)]
     pub grid: bool,
+    /// How many characters wide an editor should be: narrower, with the
+    /// sidebar beside it, and the sidebar shows over it instead.
+    #[serde(default = "eighty")]
+    pub width: u32,
+    /// The colour that tints an editor's text beyond `width` characters, if
+    /// any.
+    pub width_tint: Option<Shaded<Color>>,
     /// Whether editors wrap long lines from the start.
     #[serde(default)]
     pub wrap_lines: bool,
@@ -87,6 +94,10 @@ impl Config {
 
 fn yes() -> bool {
     true
+}
+
+fn eighty() -> u32 {
+    80
 }
 
 /// The colour of each kind of problem's underline, in light and dark, where
@@ -198,6 +209,8 @@ mod tests {
         assert_eq!(config.underlines.error, None);
         assert!(config.format_on_save);
         assert!(!config.wrap_lines);
+        assert_eq!(config.width, 80);
+        assert_eq!(config.width_tint, None);
         assert!(parse(r#"{ "wrap_lines": true }"#).unwrap().wrap_lines);
         assert!(
             !parse(r#"{ "format_on_save": false }"#)
@@ -289,6 +302,16 @@ mod tests {
             rgba("rgba(255, 255, 255, 0.5)")
         );
         assert_eq!(underlines.information, None);
+        let config = parse(r#"{ "width": 100, "width_tint": "rgba(0, 0, 0, 0.05)" }"#).unwrap();
+        assert_eq!(config.width, 100);
+        assert_eq!(
+            config
+                .width_tint
+                .unwrap()
+                .get(true)
+                .map(|&Color(color)| color),
+            rgba("rgba(0, 0, 0, 0.05)")
+        );
         let config = parse(r#"{ "scheme": { "light": "kate", "dark": "oblivion" } }"#).unwrap();
         assert_eq!(
             config.scheme.unwrap(),

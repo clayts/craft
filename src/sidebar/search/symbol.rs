@@ -51,6 +51,13 @@ impl Search {
         if imp.pick.is_active() {
             imp.note.set("Click a symbol in the editor");
             self.set_picking(true);
+            // Out of the way of the editor, should it be over it, to show
+            // again with what is found.
+            if !imp.at_cursor.get()
+                && let Some(window) = self.window()
+            {
+                window.hide_sidebar_over();
+            }
         } else {
             self.drop_symbol();
         }
@@ -64,6 +71,9 @@ impl Search {
         if let Some(target) = &*imp.target.borrow() {
             show_picking(target.editor.view().upcast_ref(), picking);
         }
+        // The editor is no longer heeded, done picking while the page is
+        // hidden.
+        self.retarget();
         self.refresh();
     }
 
@@ -74,7 +84,9 @@ impl Search {
         // Another symbol, if one is picked, goes first.
         imp.pick.set_active(false);
         self.reveal();
+        imp.at_cursor.set(true);
         imp.pick.set_active(true);
+        imp.at_cursor.set(false);
         self.pick(editor, &editor.cursor());
     }
 
@@ -114,6 +126,8 @@ impl Search {
     /// everywhere, and the field shows it, for what is found, until it goes.
     pub(super) fn take_symbol(&self, editor: &Editor, start: &gtk::TextIter, name: String) {
         let imp = self.imp();
+        // Shown again, if hidden while picking.
+        self.reveal();
         self.set_picking(false);
         let (text, all) = (imp.entry.text(), imp.all.is_active());
         // Nothing to highlight in the text, as references are not matches.

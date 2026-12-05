@@ -83,6 +83,9 @@ mod imp {
         pub(super) settling: Timer,
         /// Whether a click in the editor picks the symbol there.
         pub(super) picking: Cell<bool>,
+        /// Whether picking starts at the editor's cursor, rather than as the
+        /// button is pressed, so the page stays to show what is found.
+        pub(super) at_cursor: Cell<bool>,
         /// What the page says while picking.
         pub(super) note: Cell<&'static str>,
         /// The symbol whose references are listed, once one is picked.
@@ -981,7 +984,9 @@ impl Search {
     /// none while it is hidden.
     fn retarget(&self) {
         let imp = self.imp();
-        let editor = (imp.editor.borrow().clone()).filter(|_| self.is_mapped());
+        // While the page shows, or a symbol is being picked with it hidden.
+        let editor =
+            (imp.editor.borrow().clone()).filter(|_| self.is_mapped() || imp.picking.get());
         let current = (imp.target.borrow().as_ref()).map(|target| target.editor.clone());
         if editor != current {
             // The old one goes, taking its highlighting with it.
