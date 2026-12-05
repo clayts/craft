@@ -84,6 +84,7 @@ optional:
   "grid": true,
   "wrap_lines": true,
   "width": 100,
+  "ruler": { "light": "#c0bfbc", "dark": "#3d3846" },
   "format_on_save": false,
   "signature_help": false,
   "servers": {
@@ -122,6 +123,9 @@ optional:
   Wrap Lines in the main menu turns wrapping on or off for a window.
 - `width`, 80 unless set, is how many characters wide text should be: a line
   down editors' text marks where it ends.
+- `ruler` gives that line a colour, as CSS writes it, or `light` and `dark`
+  ones, either of which may be left out. It is otherwise black in the dark
+  style and light grey in the light one.
 - `format_on_save`, on unless `false`, has the language server format a file
   as it is saved.
 - `signature_help`, on unless `false`, shows what a call takes as you type its

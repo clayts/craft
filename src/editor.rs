@@ -1033,8 +1033,9 @@ fn char_width(view: &sourceview::View) -> f64 {
 }
 
 /// `scrolled`, showing `editor`'s view, with a ruler down it after the
-/// configuration's `width` of text: black in the dark style, and light grey,
-/// Adwaita's, in the light one.
+/// configuration's `width` of text, in the colour the configuration gives for
+/// the style, or else black in the dark style and light grey, Adwaita's, in
+/// the light one.
 fn ruled(editor: &Editor, scrolled: &gtk::ScrolledWindow) -> gtk::Widget {
     let area = gtk::DrawingArea::builder().can_target(false).build();
     area.set_draw_func(glib::clone!(
@@ -1049,12 +1050,20 @@ fn ruled(editor: &Editor, scrolled: &gtk::ScrolledWindow) -> gtk::Widget {
             // On a pixel, to be sharp.
             let x = f64::from(edge.x()).round();
             if (0.0..f64::from(width)).contains(&x) {
-                if adw::StyleManager::default().is_dark() {
-                    cairo.set_source_rgb(0.0, 0.0, 0.0);
-                } else {
+                let dark = adw::StyleManager::default().is_dark();
+                let set = (config::get().ruler.as_ref()).and_then(|ruler| ruler.get(dark));
+                let color = match set {
+                    Some(&config::Color(color)) => color,
+                    None if dark => gdk::RGBA::BLACK,
                     // #deddda
-                    cairo.set_source_rgb(0.871, 0.867, 0.855);
-                }
+                    None => gdk::RGBA::new(0.871, 0.867, 0.855, 1.0),
+                };
+                cairo.set_source_rgba(
+                    f64::from(color.red()),
+                    f64::from(color.green()),
+                    f64::from(color.blue()),
+                    f64::from(color.alpha()),
+                );
                 cairo.rectangle(x, 0.0, 1.0, f64::from(height));
                 let _ = cairo.fill();
             }
