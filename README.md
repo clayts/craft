@@ -84,7 +84,7 @@ optional:
   "grid": true,
   "wrap_lines": true,
   "width": 100,
-  "width_tint": { "light": "rgba(0, 0, 0, 0.03)", "dark": "rgba(255, 255, 255, 0.03)" },
+  "ruler": { "light": "#deddda", "dark": "#3d3846" },
   "format_on_save": false,
   "signature_help": false,
   "servers": {
@@ -122,12 +122,13 @@ optional:
 - `wrap_lines`, off unless `true`, has windows open with long lines wrapped.
   Wrap Lines in the main menu turns wrapping on or off for a window.
 - `width`, 80 unless set, is how many characters wide an editor should be.
-  Where the editor would be narrower than that with the sidebar beside it, the
-  sidebar shows over it instead, going as the focus leaves it, and the sidebar
-  beside it goes as the window narrows to that.
-- `width_tint` tints editors' text beyond `width` characters in a colour, as
-  CSS writes it, or `light` and `dark` ones, either of which may be left out.
-  Without it, nothing is tinted.
+  Where the editor would be narrower than that, and five more for the line
+  numbers, with the sidebar beside it, the sidebar shows over it instead,
+  going as the focus leaves it, and the sidebar beside it goes as the window
+  narrows to that.
+- `ruler` draws a line down editors' text after `width` characters, in a
+  colour, as CSS writes it, or `light` and `dark` ones, either of which may be
+  left out. Without it, there is no line.
 - `format_on_save`, on unless `false`, has the language server format a file
   as it is saved.
 - `signature_help`, on unless `false`, shows what a call takes as you type its

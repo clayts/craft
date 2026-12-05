@@ -119,9 +119,13 @@ mod imp {
                     obj,
                     #[upgrade_or]
                     0.0,
-                    move || obj
-                        .current_editor()
-                        .map_or(0.0, |editor| editor.width_needed())
+                    // Any editor's, as all show text alike, for images not to
+                    // count as narrower.
+                    move || {
+                        (obj.current_editor())
+                            .or_else(|| obj.tabs().find_map(|tab| tab.editor().cloned()))
+                            .map_or(0.0, |editor| editor.width_needed())
+                    }
                 ),
                 glib::clone!(
                     #[weak]

@@ -153,7 +153,7 @@ mod imp {
                 .vexpand(true)
                 .child(view)
                 .build();
-            column.append(&super::tinted(&obj, &scrolled));
+            column.append(&super::ruled(&obj, &scrolled));
             obj.set_child(Some(&column));
             crate::editor::signature::attach(&obj);
             // Once the view is in its scrolled window, whose scrolling the
@@ -491,14 +491,12 @@ impl Editor {
     }
 
     /// How wide the editor must be to show as many characters across as the
-    /// configuration's `width`, beside its gutter, whether or not it shows.
+    /// configuration's `width`, and five more for the line numbers, however
+    /// wide they are, so as not to differ from file to file.
     pub fn width_needed(&self) -> f64 {
         let view = &self.imp().view;
-        let (_, gutter, _, _) =
-            sourceview::prelude::ViewExt::gutter(view, gtk::TextWindowType::Left)
-                .measure(gtk::Orientation::Horizontal, -1);
-        f64::from(gutter + view.left_margin() + view.right_margin())
-            + f64::from(config::get().width) * char_width(view)
+        f64::from(view.left_margin() + view.right_margin())
+            + f64::from(config::get().width + 5) * char_width(view)
     }
 
     pub fn cursor(&self) -> gtk::TextIter {
@@ -1043,10 +1041,11 @@ fn char_width(view: &sourceview::View) -> f64 {
     f64::from(layout.size().0) / f64::from(gtk::pango::SCALE) / 10.0
 }
 
-/// `scrolled`, showing `editor`'s view, tinted beyond the configuration's
-/// `width` in the colour it gives for the style, if it gives one.
-fn tinted(editor: &Editor, scrolled: &gtk::ScrolledWindow) -> gtk::Widget {
-    let Some(tint) = &config::get().width_tint else {
+/// `scrolled`, showing `editor`'s view, with a ruler down it after the
+/// configuration's `width` of text, in the colour it gives for the style, if
+/// it gives one.
+fn ruled(editor: &Editor, scrolled: &gtk::ScrolledWindow) -> gtk::Widget {
+    let Some(ruler) = &config::get().ruler else {
         return scrolled.clone().upcast();
     };
     let area = gtk::DrawingArea::builder().can_target(false).build();
@@ -1055,7 +1054,7 @@ fn tinted(editor: &Editor, scrolled: &gtk::ScrolledWindow) -> gtk::Widget {
         editor,
         move |area, cairo, width, height| {
             let dark = adw::StyleManager::default().is_dark();
-            let Some(&config::Color(color)) = tint.get(dark) else {
+            let Some(&config::Color(color)) = ruler.get(dark) else {
                 return;
             };
             #[expect(clippy::cast_possible_truncation, reason = "a place in a window")]
@@ -1063,26 +1062,29 @@ fn tinted(editor: &Editor, scrolled: &gtk::ScrolledWindow) -> gtk::Widget {
             let Some(edge) = editor.imp().view.compute_point(area, &edge) else {
                 return;
             };
-            let x = f64::from(edge.x()).max(0.0);
-            if x < f64::from(width) {
+            // On a pixel, to be sharp.
+            let x = f64::from(edge.x()).round();
+            if (0.0..f64::from(width)).contains(&x) {
                 cairo.set_source_rgba(
                     f64::from(color.red()),
                     f64::from(color.green()),
                     f64::from(color.blue()),
                     f64::from(color.alpha()),
                 );
-                cairo.rectangle(x, 0.0, f64::from(width) - x, f64::from(height));
+                cairo.rectangle(x, 0.0, 1.0, f64::from(height));
                 let _ = cairo.fill();
             }
         }
     ));
-    // The edge moves as the text scrolls across, as the gutter widens for
-    // more lines, and the colour with the style.
+    // It moves as the text scrolls across and as the line numbers widen or
+    // narrow, and its colour changes with the style.
     scrolled.hadjustment().connect_value_changed(glib::clone!(
         #[weak]
         area,
         move |_| area.queue_draw()
     ));
+    // The line numbers widen and narrow, as lines come and go, as the
+    // buffer changes: drawn once they have, in the same frame.
     editor.buffer().connect_changed(glib::clone!(
         #[weak]
         area,
