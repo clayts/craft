@@ -38,8 +38,8 @@ pub struct Config {
     /// Whether text shows over a grid, as on squared paper.
     #[serde(default)]
     pub grid: bool,
-    /// How many characters wide an editor should be: narrower, with the
-    /// sidebar beside it, and the sidebar shows over it instead.
+    /// How many characters wide an editor's text should be, where the ruler
+    /// shows.
     #[serde(default = "eighty")]
     pub width: u32,
     /// The colour of a ruler down an editor's text after `width` characters,

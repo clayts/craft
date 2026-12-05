@@ -114,24 +114,6 @@ mod imp {
                     obj,
                     move |page| obj.choose_page(page)
                 ),
-                glib::clone!(
-                    #[weak]
-                    obj,
-                    #[upgrade_or]
-                    0.0,
-                    // Any editor's, as all show text alike, for images not to
-                    // count as narrower.
-                    move || {
-                        (obj.current_editor())
-                            .or_else(|| obj.tabs().find_map(|tab| tab.editor().cloned()))
-                            .map_or(0.0, |editor| editor.width_needed())
-                    }
-                ),
-                glib::clone!(
-                    #[weak]
-                    obj,
-                    move || obj.hide_sidebar()
-                ),
             );
             content.add_top_bar(&self.header(sidebar.buttons()));
             self.toasts.set_child(Some(sidebar.widget()));
@@ -248,9 +230,6 @@ mod imp {
                 obj,
                 move |_| {
                     obj.imp().search.set_editor(obj.current_editor());
-                    if let Some(sidebar) = obj.imp().sidebar.get() {
-                        sidebar.fit();
-                    }
                     obj.update_title();
                     obj.update_actions();
                 }
@@ -714,21 +693,12 @@ impl Window {
     /// to the header bar's first button, as GTK would.
     fn hide_sidebar(&self) {
         let sidebar = self.sidebar();
-        if sidebar.has_focus()
+        if sidebar.has_focus(self)
             && let Some(tab) = self.current_tab()
         {
             tab.widget().grab_focus();
         }
         sidebar.set_visible(false);
-    }
-
-    /// Hides the sidebar if it shows over the tabs, rather than beside them,
-    /// for them to be clicked.
-    pub fn hide_sidebar_over(&self) {
-        let sidebar = self.sidebar();
-        if sidebar.is_over() && sidebar.shown().is_some() {
-            self.hide_sidebar();
-        }
     }
 
     /// Shows the find page, and the sidebar, to be hidden again as the page

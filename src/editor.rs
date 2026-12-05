@@ -490,15 +490,6 @@ impl Editor {
         f64::from(left + start) + f64::from(config::get().width) * char_width(view)
     }
 
-    /// How wide the editor must be to show as many characters across as the
-    /// configuration's `width`, and five more for the line numbers, however
-    /// wide they are, so as not to differ from file to file.
-    pub fn width_needed(&self) -> f64 {
-        let view = &self.imp().view;
-        f64::from(view.left_margin() + view.right_margin())
-            + f64::from(config::get().width + 5) * char_width(view)
-    }
-
     pub fn cursor(&self) -> gtk::TextIter {
         let buffer = &self.imp().buffer;
         buffer.iter_at_mark(&buffer.get_insert())

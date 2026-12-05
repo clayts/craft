@@ -121,11 +121,8 @@ optional:
 - `grid` shows the text over a grid, as on squared paper.
 - `wrap_lines`, off unless `true`, has windows open with long lines wrapped.
   Wrap Lines in the main menu turns wrapping on or off for a window.
-- `width`, 80 unless set, is how many characters wide an editor should be.
-  Where the editor would be narrower than that, and five more for the line
-  numbers, with the sidebar beside it, the sidebar shows over it instead,
-  going as the focus leaves it, and the sidebar beside it goes as the window
-  narrows to that.
+- `width`, 80 unless set, is how many characters wide text should be, which
+  the ruler marks.
 - `ruler` draws a line down editors' text after `width` characters, in a
   colour, as CSS writes it, or `light` and `dark` ones, either of which may be
   left out. Without it, there is no line.
