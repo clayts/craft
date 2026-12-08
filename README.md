@@ -1,0 +1,178 @@
+# Craft
+
+A minimal code editor for GNOME, written in Rust with GTK 4, libadwaita,
+GtkSourceView and libspelling.
+
+## Building
+
+You need Rust 1.92 or newer, and GTK 4.14, libadwaita 1.7, GtkSourceView 5.12
+and libspelling 0.1 or newer, with their development files:
+
+| Distribution  | Packages                                                                 |
+| ------------- | ------------------------------------------------------------------------ |
+| Fedora        | `gtk4-devel libadwaita-devel gtksourceview5-devel libspelling-devel`     |
+| Debian/Ubuntu | `libgtk-4-dev libadwaita-1-dev libgtksourceview-5-dev libspelling-1-dev` |
+| Arch          | `gtk4 libadwaita gtksourceview5 libspelling`                             |
+
+Then `cargo install --path .` installs it to `~/.cargo/bin`. To launch it from
+the desktop too, with its icon, as long as `~/.cargo/bin` is on the desktop's
+`PATH`:
+
+```sh
+install -Dm644 data/io.github.clayts.Craft.desktop -t ~/.local/share/applications
+install -Dm644 data/icons/scalable/apps/io.github.clayts.Craft.svg -t ~/.local/share/icons/hicolor/scalable/apps
+install -Dm644 data/icons/symbolic/apps/io.github.clayts.Craft-symbolic.svg -t ~/.local/share/icons/hicolor/symbolic/apps
+update-desktop-database ~/.local/share/applications
+```
+
+The last, from desktop-file-utils, lets the desktop offer Craft for the kinds
+of file it edits: plain text, and the common kinds of code, markup and
+configuration as kinds of their own, with empty files.
+
+With Nix, `nix run` runs it, `nix build` builds it into `./result`, with its
+launcher and icons, and `nix develop` gives a shell for working on it, with
+language servers for its files.
+
+## Usage
+
+```sh
+craft [FOLDER | FILE]...
+```
+
+Each folder opens as a project in a window of its own, and files as tabs in the
+last folder's window, or else in a new one.
+
+Language servers are found on the `PATH`, as direnv sets it for the project if
+it has an `.envrc`, so they can come from its development shell. The servers
+Craft looks for, and each language's identifier, are listed in
+[`src/lsp/mod.rs`](src/lsp/mod.rs). Spell checking uses the dictionaries Enchant
+finds, such as Hunspell's. Launch Terminal opens `xdg-terminal-exec`, if it is
+installed, or else the first common terminal found.
+
+The sidebar's Git page runs `git` in the project's work tree: it switches and
+creates branches; lists the branch's commits, to check one out, and back again,
+and amends and undoes the last, keeping its message to commit again with;
+fetches, pulls and pushes, a branch without an upstream to the remote, `origin`
+or else the first; stashes changes, and applies, pops or drops the stash; shows
+how a file has changed, staged or not, in a tab, as it is clicked; stages a file
+as its box is ticked, and unstages it as it is unticked; discards a file's
+changes not staged, or every change, resetting the files git tracks to the
+commit checked out, moving files git does not track to the trash; and commits,
+with the message written above the button, every change, or if only some are
+staged, those. While nothing has changed, the last commit's message shows there,
+to amend. Git does not ask for passwords, as there is no terminal to ask in, so
+pushing and pulling need a credential helper or SSH keys.
+
+Images, such as PNG, JPEG and SVG files, open as pictures to look at, scaled
+down to fit the tab, and shown anew as they change on disk. An SVG file opens as
+text where GTK cannot draw SVG.
+
+A file whose first line ends in CRLF is saved with CRLF on every line. In
+regular expression replacements, `\0` stands for the whole match, `\1` for its
+first group, and so on.
+
+Shortcuts that no menu shows:
+
+| Shortcut                          | Action                   |
+| --------------------------------- | ------------------------ |
+| F9                                | Show or hide the sidebar |
+| Ctrl+N                            | New file                 |
+| Ctrl+W                            | Close tab                |
+| Ctrl+Q                            | Quit                     |
+| Ctrl+click                        | Go to definition         |
+| Ctrl+E                            | Find references          |
+| Ctrl+R                            | Rename symbol            |
+| Ctrl+/                            | Comment or uncomment     |
+| Ctrl+G, Ctrl+Shift+G              | Next, previous match     |
+| Ctrl+C, Ctrl+X, with no selection | Copy, cut the line       |
+
+## Configuration
+
+Craft reads `~/.config/craft/config.json` as it starts. Every setting is
+optional:
+
+```json
+{
+  "dark": true,
+  "scheme": "solarized-light",
+  "grid": true,
+  "wrap_lines": true,
+  "line_numbers": true,
+  "cursor_position": false,
+  "width": 100,
+  "format_on_save": false,
+  "signature_help": false,
+  "servers": {
+    "python": ["pylsp"],
+    "c": ["clangd", "--background-index"],
+    "markdown": null
+  },
+  "settings": {
+    "rust-analyzer": { "rust-analyzer": { "check": { "command": "clippy" } } }
+  },
+  "theme": {
+    "function, method": { "light": "#1c71d8", "dark": "#62a0ea" },
+    "*.mutable": { "underline": true }
+  },
+  "themes": {
+    "rust": { "function": { "light": "#c64600", "dark": "#ffa348" } },
+    "chdr": { "*.declaration": { "bold": true } }
+  },
+  "underlines": {
+    "error": "#e01b24",
+    "warning": { "light": "#c64600", "dark": "#f8e45c" }
+  }
+}
+```
+
+- `dark` makes Craft dark, or with `false`, light, whatever the system's style.
+- `scheme` names the colour scheme that text is shown in, by its GtkSourceView
+  identifier, such as `Adwaita`, `classic`, `cobalt`, `kate`, `oblivion`,
+  `solarized-light` or `tango`, or of one added to
+  `~/.local/share/gtksourceview-5/styles`. A scheme with light and dark
+  variants shows whichever suits the style, as `Adwaita`, the default, does.
+  Otherwise `{ "light": "kate", "dark": "oblivion" }` names one for each
+  style, and a scheme left out is the default.
+- `grid` shows the text over a grid, as on squared paper.
+- `wrap_lines`, off unless `true`, has windows open with long lines wrapped.
+  Wrap Lines in the main menu turns wrapping on or off for a window.
+- `line_numbers`, off unless `true`, numbers editors' lines in a gutter.
+- `cursor_position`, on unless `false`, shows the cursor's line and character,
+  faintly, in an editor's bottom right corner as the cursor moves, for a moment.
+- `width` marks how many characters wide text should be, up to 1000, with a
+  line down editors' text where it ends, and the text beyond shaded, in the
+  scheme's colours. Without it, nothing is marked.
+- `format_on_save`, on unless `false`, has the language server format a file
+  as it is saved.
+- `signature_help`, on unless `false`, shows what a call takes as you type its
+  arguments.
+- `servers` gives a language, by its identifier or GtkSourceView's, the command
+  line of its server, or `null` for none. Languages given the same command line
+  share a server.
+- `settings` gives a server, by its program's name, the settings its
+  documentation describes.
+- `theme` styles what servers pick out, in place of
+  [`src/theme.json`](src/theme.json). A selector is a token type, or `*` for
+  any, then any modifiers, each after a dot; several, separated by commas,
+  share a style. A style can set `light` and `dark` colours, `bold`, `italic`,
+  `underline` and `strikethrough`, each from the most specific rule that sets
+  it, and of equally specific ones, the last.
+- `themes` gives a language, by its identifier or GtkSourceView's, a theme of
+  its own, which sets what it sets over the general one. Where both
+  identifiers have themes, as `c` and `chdr` do for C headers, GtkSourceView's
+  is over the other.
+- `underlines` gives the colours that underline what servers find wrong: an
+  `error`, `warning`, `information` or `hint`. Each is a colour, as CSS writes
+  it, or `light` and `dark` ones, either of which may be left out. Errors and
+  warnings otherwise take their colours from the scheme's own, if it has any.
+  Problems' icons, the file tree's dots and the count of errors take the same
+  colours.
+
+## Licence
+
+Craft is under the GNU GPL, version 3 or later. Its file icons are GNOME
+Builder's, Seti's, Simple Icons' and NixOS's, under the licences in
+[`data/icons/COPYING`](data/icons/COPYING). To take Builder's newer icons, copy
+the `-symbolic.svg` files in its `data/icons/hicolor/scalable/mimetypes` to
+`data/icons/scalable/mimetypes`, and list new ones in
+`data/icons/icons.gresource.xml`.

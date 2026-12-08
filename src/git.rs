@@ -1,0 +1,776 @@
+//! What git says of a project: which of its files it ignores, outside a work
+//! tree, or without git, none, and the state of its work tree, its branches,
+//! and running git to change them.
+
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::ffi::{OsStr, OsString};
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::rc::Rc;
+
+use gtk::prelude::*;
+use gtk::{gio, glib};
+
+/// The files under `root` that git does not ignore, tracked, submodules'
+/// too, or not, sorted, or `None` outside a work tree. Blocks.
+pub fn files(root: &Path) -> Option<Vec<PathBuf>> {
+    let mut files = Vec::new();
+    // Git lists submodules' files only with the tracked ones.
+    for kind in [
+        ["--cached", "--recurse-submodules"],
+        ["--others", "--exclude-standard"],
+    ] {
+        let output = Command::new("git")
+            .args(["ls-files", "-z"])
+            .args(kind)
+            .current_dir(root)
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+            .ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        files.extend(
+            (output.stdout.split(|&byte| byte == 0))
+                .filter(|path| !path.is_empty())
+                .map(|path| root.join(OsStr::from_bytes(path))),
+        );
+    }
+    // Files in conflict come once for each side.
+    files.sort_unstable();
+    files.dedup();
+    Some(files)
+}
+
+/// Which files git ignores, asked a folder's files at a time, as the file
+/// tree shows them. A file counts as ignored until git says otherwise, so
+/// that none shows only to vanish. Git is asked again as the `.gitignore` of
+/// a folder asked about changes.
+pub struct Ignores {
+    /// Whether git ignores each file asked about, `true` until it says.
+    said: RefCell<HashMap<PathBuf, bool>>,
+    /// The files to ask about next, by folder.
+    asking: RefCell<HashMap<PathBuf, Vec<PathBuf>>>,
+    /// The `.gitignore` of each folder asked about, watched.
+    watched: RefCell<HashMap<PathBuf, gio::FileMonitor>>,
+    /// Called whenever git answers.
+    answered: Box<dyn Fn()>,
+}
+
+impl Ignores {
+    pub fn new(answered: impl Fn() + 'static) -> Rc<Self> {
+        Rc::new(Self {
+            said: RefCell::default(),
+            asking: RefCell::default(),
+            watched: RefCell::default(),
+            answered: Box::new(answered),
+        })
+    }
+
+    /// Whether git ignores the file at `path`, asking it if it has not been.
+    pub fn ignores(self: &Rc<Self>, path: &Path) -> bool {
+        if let Some(&ignored) = self.said.borrow().get(path) {
+            return ignored;
+        }
+        // Recorded, so that it is asked once, though the filter runs again as
+        // git answers for other folders.
+        self.said.borrow_mut().insert(path.to_owned(), true);
+        self.ask(path.to_owned());
+        true
+    }
+
+    /// Asks git anew about every file asked about before, as what it
+    /// ignores may have changed, keeping what it said until it answers.
+    fn ask_again(self: &Rc<Self>) {
+        let paths: Vec<PathBuf> = self.said.borrow().keys().cloned().collect();
+        for path in paths {
+            self.ask(path);
+        }
+    }
+
+    fn ask(self: &Rc<Self>, path: PathBuf) {
+        let mut asking = self.asking.borrow_mut();
+        if asking.is_empty() {
+            let ignores = Rc::downgrade(self);
+            glib::idle_add_local_once(move || {
+                if let Some(ignores) = ignores.upgrade() {
+                    ignores.ask_git();
+                }
+            });
+        }
+        let folder = path.parent().map(Path::to_owned).unwrap_or_default();
+        asking.entry(folder).or_default().push(path);
+    }
+
+    /// Asks git about the files waiting, a folder at a time, as git answers
+    /// for none of a batch holding a file it cannot answer for, such as one
+    /// beyond a link.
+    fn ask_git(self: &Rc<Self>) {
+        for (folder, paths) in self.asking.take() {
+            self.watch(&folder);
+            let this = Rc::downgrade(self);
+            glib::spawn_future_local(async move {
+                let ignored = check_ignore(&folder, &paths).await;
+                let Some(this) = this.upgrade() else {
+                    return;
+                };
+                let mut said = this.said.borrow_mut();
+                for path in paths {
+                    let answer = ignored.contains(&path);
+                    said.insert(path, answer);
+                }
+                drop(said);
+                (this.answered)();
+            });
+        }
+    }
+
+    /// Asks git anew whenever the `.gitignore` in `folder` comes, goes, or
+    /// is written, unless it is watched already.
+    fn watch(self: &Rc<Self>, folder: &Path) {
+        if self.watched.borrow().contains_key(folder) {
+            return;
+        }
+        let gitignore = gio::File::for_path(folder.join(".gitignore"));
+        let Ok(monitor) =
+            gitignore.monitor_file(gio::FileMonitorFlags::WATCH_MOVES, gio::Cancellable::NONE)
+        else {
+            return;
+        };
+        let this = Rc::downgrade(self);
+        monitor.connect_changed(move |_, _, _, event| {
+            // Writing takes several Changed events; the hint after them is
+            // enough.
+            let written = !matches!(
+                event,
+                gio::FileMonitorEvent::Changed
+                    | gio::FileMonitorEvent::AttributeChanged
+                    | gio::FileMonitorEvent::PreUnmount
+                    | gio::FileMonitorEvent::Unmounted
+            );
+            if written && let Some(this) = this.upgrade() {
+                this.ask_again();
+            }
+        });
+        self.watched.borrow_mut().insert(folder.to_owned(), monitor);
+    }
+}
+
+/// Which of `paths`, all in `folder`, git ignores: none if it cannot say.
+async fn check_ignore(folder: &Path, paths: &[PathBuf]) -> HashSet<PathBuf> {
+    let mut input = Vec::new();
+    for path in paths {
+        input.extend_from_slice(path.as_os_str().as_bytes());
+        input.push(0);
+    }
+    let launcher = gio::SubprocessLauncher::new(
+        gio::SubprocessFlags::STDIN_PIPE
+            | gio::SubprocessFlags::STDOUT_PIPE
+            | gio::SubprocessFlags::STDERR_SILENCE,
+    );
+    launcher.set_cwd(folder);
+    let command = ["git", "check-ignore", "-z", "--stdin"].map(OsStr::new);
+    let Ok(process) = launcher.spawn(&command) else {
+        return HashSet::new();
+    };
+    let Ok((Some(output), _)) = process
+        .communicate_future(Some(&glib::Bytes::from_owned(input)))
+        .await
+    else {
+        return HashSet::new();
+    };
+    // Exit status 1 means that none is ignored, and more a failure. A signal
+    // leaves no status.
+    if !process.has_exited() || process.exit_status() > 1 {
+        return HashSet::new();
+    }
+    (output.split(|&byte| byte == 0))
+        .filter(|path| !path.is_empty())
+        .map(|path| PathBuf::from(OsStr::from_bytes(path)))
+        .collect()
+}
+
+/// Runs git in `dir` with `args`, without a terminal to ask for passwords
+/// on. Returns what it prints, or what it says went wrong.
+pub async fn run<S: AsRef<OsStr>>(
+    dir: &Path,
+    args: impl IntoIterator<Item = S>,
+) -> Result<Vec<u8>, String> {
+    let (status, out, err) = spawn(dir, args).await?;
+    if status == Some(0) {
+        Ok(out)
+    } else {
+        Err(failure(&err, &out))
+    }
+}
+
+/// Runs git in `dir` with `args`, as [`run`] does. Returns how it exited,
+/// unless killed, and what it printed, and printed of what went wrong.
+async fn spawn<S: AsRef<OsStr>>(
+    dir: &Path,
+    args: impl IntoIterator<Item = S>,
+) -> Result<(Option<i32>, Vec<u8>, Vec<u8>), String> {
+    let launcher = gio::SubprocessLauncher::new(
+        gio::SubprocessFlags::STDOUT_PIPE | gio::SubprocessFlags::STDERR_PIPE,
+    );
+    launcher.set_cwd(dir);
+    // Failing at once, rather than waiting on a prompt that cannot show.
+    launcher.setenv("GIT_TERMINAL_PROMPT", "0", true);
+    // Reading the state writes nothing, such as the index, which is watched.
+    launcher.setenv("GIT_OPTIONAL_LOCKS", "0", true);
+    let command: Vec<OsString> = std::iter::once(OsString::from("git"))
+        .chain(args.into_iter().map(|arg| arg.as_ref().to_owned()))
+        .collect();
+    let command: Vec<&OsStr> = command.iter().map(OsString::as_os_str).collect();
+    let process = (launcher.spawn(&command))
+        .map_err(|err| format!("Could not run git: {}", err.message()))?;
+    let (out, err) = (process.communicate_future(None).await)
+        .map_err(|err| format!("Could not run git: {}", err.message()))?;
+    let out = out.map(|out| out.to_vec()).unwrap_or_default();
+    let err = err.map(|err| err.to_vec()).unwrap_or_default();
+    let status = process.has_exited().then(|| process.exit_status());
+    Ok((status, out, err))
+}
+
+/// How the file at `path`, from the top of the work tree at `top`, has
+/// changed, as a unified diff: what is `staged`, from the path it had,
+/// `from`, if renamed, or else what is not, the whole file if `untracked`.
+pub async fn diff(
+    top: &Path,
+    path: &Path,
+    from: Option<&Path>,
+    staged: bool,
+    untracked: bool,
+) -> Result<String, String> {
+    let mut args: Vec<&OsStr> = ["diff", "--no-color", "--no-ext-diff", "--find-renames"]
+        .map(OsStr::new)
+        .to_vec();
+    if untracked {
+        args.extend(["--no-index", "--", "/dev/null"].map(OsStr::new));
+        args.push(path.as_os_str());
+    } else {
+        if staged {
+            args.push(OsStr::new("--cached"));
+        }
+        args.extend([OsStr::new("--"), path.as_os_str()]);
+        args.extend(from.map(Path::as_os_str));
+    }
+    let (status, out, err) = spawn(top, args).await?;
+    // Comparing files outside the index, git exits with 1 if they differ.
+    if status == Some(0) || (untracked && status == Some(1)) {
+        Ok(String::from_utf8_lossy(&out).into_owned())
+    } else {
+        Err(failure(&err, &out))
+    }
+}
+
+/// What git says went wrong, in `err`, or failing that `out`, as `git
+/// commit` says there is nothing to commit, without its hints.
+fn failure(err: &[u8], out: &[u8]) -> String {
+    let said = |text: &[u8]| {
+        (String::from_utf8_lossy(text).lines())
+            .filter(|line| !line.starts_with("hint:"))
+            .collect::<Vec<_>>()
+            .join("\n")
+            .trim()
+            .to_owned()
+    };
+    [said(err), said(out)]
+        .into_iter()
+        .find(|said| !said.is_empty())
+        .unwrap_or_else(|| "Git failed".to_owned())
+}
+
+/// The top of the work tree that `dir` is in, and its git directory, or
+/// `None` outside a work tree.
+pub async fn work_tree(dir: &Path) -> Result<Option<(PathBuf, PathBuf)>, String> {
+    let Ok(out) = run(dir, ["rev-parse", "--show-toplevel", "--absolute-git-dir"]).await else {
+        // Unless git cannot be run at all, `dir` is not in a work tree.
+        run(dir, ["--version"]).await?;
+        return Ok(None);
+    };
+    let mut lines = out
+        .split(|&byte| byte == b'\n')
+        .map(|line| PathBuf::from(OsStr::from_bytes(line)));
+    Ok(lines.next().zip(lines.next()))
+}
+
+/// A work tree's state: its branch, and what has changed.
+#[derive(Debug, Default, PartialEq)]
+pub struct Status {
+    /// The branch checked out, or `None` if none is.
+    pub branch: Option<String>,
+    /// The commit checked out, abbreviated, or `None` before the first.
+    pub commit: Option<String>,
+    /// The branch's upstream, if it has one.
+    pub upstream: Option<String>,
+    /// How many commits the branch has that its upstream has not.
+    pub ahead: u32,
+    /// How many commits its upstream has that the branch has not.
+    pub behind: u32,
+    pub changes: Vec<Change>,
+}
+
+/// A file that has changed, by its path from the top of the work tree.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Change {
+    pub path: PathBuf,
+    /// The path it had, if it was renamed or copied.
+    pub from: Option<PathBuf>,
+    /// How it has changed in the index, as `git status` says: `M`, `A`,
+    /// `D`, `R`, `C` or `T`, or `.` if it has not, `?` if it is untracked,
+    /// or for a conflict, how each side changed it.
+    pub staged: char,
+    /// How it has changed in the work tree, as for the index.
+    pub unstaged: char,
+    pub conflicted: bool,
+}
+
+/// The state of the work tree at `top`, its top.
+pub async fn status(top: &Path) -> Result<Status, String> {
+    let out = run(
+        top,
+        [
+            "status",
+            "--porcelain=v2",
+            "--branch",
+            "-z",
+            "--untracked-files=all",
+        ],
+    )
+    .await?;
+    Ok(parse_status(&out))
+}
+
+/// The state that `git status --porcelain=v2 --branch -z` gives in `out`.
+fn parse_status(out: &[u8]) -> Status {
+    let mut status = Status::default();
+    let path = |bytes: &[u8]| PathBuf::from(OsStr::from_bytes(bytes));
+    let mut fields = out.split(|&byte| byte == 0);
+    while let Some(field) = fields.next() {
+        let text = String::from_utf8_lossy(field);
+        let xy = |text: &str| {
+            let mut xy = text.split(' ').nth(1).unwrap_or_default().chars();
+            (xy.next().unwrap_or('.'), xy.next().unwrap_or('.'))
+        };
+        // The path follows a set number of fields, and may hold spaces.
+        let after = |spaces: usize| {
+            (field.iter().enumerate())
+                .filter(|&(_, &byte)| byte == b' ')
+                .nth(spaces - 1)
+                .map(|(at, _)| path(&field[at + 1..]))
+        };
+        if let Some(header) = text.strip_prefix("# ") {
+            let (key, value) = header.split_once(' ').unwrap_or((header, ""));
+            match key {
+                "branch.oid" if value != "(initial)" => {
+                    status.commit = Some(value.chars().take(7).collect());
+                }
+                "branch.head" if value != "(detached)" => status.branch = Some(value.to_owned()),
+                "branch.upstream" => status.upstream = Some(value.to_owned()),
+                "branch.ab" => {
+                    let mut counts = value
+                        .split(' ')
+                        .map(|count| count.trim_start_matches(['+', '-']).parse().unwrap_or(0));
+                    status.ahead = counts.next().unwrap_or(0);
+                    status.behind = counts.next().unwrap_or(0);
+                }
+                _ => {}
+            }
+        } else if text.starts_with("1 ") {
+            let (staged, unstaged) = xy(&text);
+            if let Some(path) = after(8) {
+                status.changes.push(Change {
+                    path,
+                    from: None,
+                    staged,
+                    unstaged,
+                    conflicted: false,
+                });
+            }
+        } else if text.starts_with("2 ") {
+            let (staged, unstaged) = xy(&text);
+            // The path it had follows as a field of its own.
+            let from = fields.next().map(path);
+            if let Some(path) = after(9) {
+                status.changes.push(Change {
+                    path,
+                    from,
+                    staged,
+                    unstaged,
+                    conflicted: false,
+                });
+            }
+        } else if text.starts_with("u ") {
+            let (staged, unstaged) = xy(&text);
+            if let Some(path) = after(10) {
+                status.changes.push(Change {
+                    path,
+                    from: None,
+                    staged,
+                    unstaged,
+                    conflicted: true,
+                });
+            }
+        } else if let Some(untracked) = field.strip_prefix(b"? ") {
+            status.changes.push(Change {
+                path: path(untracked),
+                from: None,
+                staged: '.',
+                unstaged: '?',
+                conflicted: false,
+            });
+        }
+    }
+    status
+}
+
+/// A branch that can be checked out.
+#[derive(Debug, PartialEq)]
+pub struct Branch {
+    /// Its name, as `git switch` takes it: for a remote's, `origin/main`.
+    pub name: String,
+    /// Whether it is checked out.
+    pub current: bool,
+    /// Whether it is a remote's, with no branch of the same name here.
+    pub remote: bool,
+}
+
+/// The branches of the work tree at `top`: its own, then its remotes' that
+/// it has none of the same name for.
+pub async fn branches(top: &Path) -> Result<Vec<Branch>, String> {
+    let out = run(
+        top,
+        [
+            "for-each-ref",
+            "--format=%(HEAD) %(refname) %(refname:lstrip=2)",
+            "refs/heads",
+            "refs/remotes",
+        ],
+    )
+    .await?;
+    Ok(parse_branches(&String::from_utf8_lossy(&out)))
+}
+
+/// The branches that `git for-each-ref` lists in `out`, as [`branches`]
+/// asks.
+fn parse_branches(out: &str) -> Vec<Branch> {
+    let mut local = Vec::new();
+    let mut remote = Vec::new();
+    for line in out.lines() {
+        // The mark of the branch checked out, `*`, or else a space, first.
+        let Some((head, rest)) = line.split_at_checked(1) else {
+            continue;
+        };
+        let Some((reference, name)) = rest.trim_start().split_once(' ') else {
+            continue;
+        };
+        if reference.starts_with("refs/heads/") {
+            local.push(Branch {
+                name: name.to_owned(),
+                current: head == "*",
+                remote: false,
+            });
+        } else if !reference.ends_with("/HEAD") {
+            remote.push(name.to_owned());
+        }
+    }
+    let theirs = remote.into_iter().filter(|name| {
+        let short = name
+            .split_once('/')
+            .map_or(name.as_str(), |(_, short)| short);
+        !local.iter().any(|branch| branch.name == short)
+    });
+    let theirs: Vec<Branch> = theirs
+        .map(|name| Branch {
+            name,
+            current: false,
+            remote: true,
+        })
+        .collect();
+    local.extend(theirs);
+    local
+}
+
+/// A commit, as a list of them shows it.
+#[derive(Debug, PartialEq)]
+pub struct Commit {
+    /// Its hash, in full.
+    pub hash: String,
+    /// Its hash, as short as git makes it.
+    pub short: String,
+    /// The first line of its message.
+    pub subject: String,
+    /// Who wrote it, and how long ago.
+    pub by: String,
+}
+
+/// The latest commits, up to `count`, that `rev`, such as a branch, has, the
+/// newest first, in the work tree at `top`.
+pub async fn commits(top: &Path, rev: &str, count: usize) -> Result<Vec<Commit>, String> {
+    let out = run(
+        top,
+        [
+            "log",
+            "--no-color",
+            &format!("--max-count={count}"),
+            "--format=%H%x1f%h%x1f%an, %ar%x1f%s",
+            rev,
+            "--",
+        ],
+    )
+    .await?;
+    Ok(parse_commits(&String::from_utf8_lossy(&out)))
+}
+
+/// The commits that `git log` lists in `out`, as [`commits`] asks.
+fn parse_commits(out: &str) -> Vec<Commit> {
+    out.lines()
+        .filter_map(|line| {
+            let mut fields = line.splitn(4, '\x1f');
+            Some(Commit {
+                hash: fields.next()?.to_owned(),
+                short: fields.next()?.to_owned(),
+                by: fields.next()?.to_owned(),
+                subject: fields.next()?.to_owned(),
+            })
+        })
+        .collect()
+}
+
+/// The branch last checked out in the work tree at `top`, as git recalls,
+/// or else one that has the commit checked out, if any.
+pub async fn last_branch(top: &Path) -> Option<String> {
+    for back in 1..=10 {
+        let Ok(out) = run(
+            top,
+            [
+                "rev-parse",
+                "--symbolic-full-name",
+                &format!("@{{-{back}}}"),
+            ],
+        )
+        .await
+        else {
+            break;
+        };
+        let out = String::from_utf8_lossy(&out);
+        if let Some(branch) = out.trim().strip_prefix("refs/heads/") {
+            return Some(branch.to_owned());
+        }
+    }
+    let out = run(
+        top,
+        [
+            "for-each-ref",
+            "--format=%(refname:lstrip=2)",
+            "--contains",
+            "HEAD",
+            "refs/heads",
+        ],
+    )
+    .await
+    .ok()?;
+    let out = String::from_utf8_lossy(&out);
+    out.lines().next().map(str::to_owned)
+}
+
+/// The message of the last commit in the work tree at `top`, if there is
+/// one.
+pub async fn last_message(top: &Path) -> Option<String> {
+    let out = run(top, ["log", "-1", "--format=%B"]).await.ok()?;
+    Some(String::from_utf8_lossy(&out).trim().to_owned()).filter(|message| !message.is_empty())
+}
+
+/// The remote to push the work tree at `top`'s branches to, if it has any:
+/// `origin`, or else its first.
+pub async fn remote(top: &Path) -> Result<Option<String>, String> {
+    let out = run(top, ["remote"]).await?;
+    let out = String::from_utf8_lossy(&out);
+    let remotes: Vec<&str> = out.lines().collect();
+    Ok((remotes.iter())
+        .find(|&&remote| remote == "origin")
+        .or(remotes.first())
+        .map(|&remote| remote.to_owned()))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::path::{Path, PathBuf};
+    use std::process::Command;
+
+    use gtk::glib;
+
+    use super::{
+        Branch, Change, Commit, Status, check_ignore, failure, files, parse_branches,
+        parse_commits, parse_status,
+    };
+
+    /// What git says it ignores of `paths`, all in `folder`.
+    fn ignored(folder: &Path, paths: &[PathBuf]) -> Vec<PathBuf> {
+        let context = glib::MainContext::new();
+        let ignored = context
+            .with_thread_default(|| context.block_on(check_ignore(folder, paths)))
+            .unwrap();
+        let mut ignored: Vec<PathBuf> = ignored.into_iter().collect();
+        ignored.sort();
+        ignored
+    }
+
+    #[test]
+    fn git_says_what_it_ignores() {
+        let root = std::env::temp_dir().join(format!("craft-git-{}", std::process::id()));
+        for folder in ["src", "target"] {
+            fs::create_dir_all(root.join(folder)).unwrap();
+        }
+        for (file, text) in [
+            (".gitignore", "target/\n*.log\n"),
+            ("a.log", ""),
+            ("b c.txt", ""),
+            ("src/d.rs", ""),
+            ("target/e", ""),
+        ] {
+            fs::write(root.join(file), text).unwrap();
+        }
+        std::os::unix::fs::symlink(root.join("src"), root.join("link")).unwrap();
+        let init = Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&root)
+            .status();
+        let paths =
+            |files: &[&str]| -> Vec<PathBuf> { files.iter().map(|file| root.join(file)).collect() };
+        let listed = files(&root);
+        let asked = ignored(&root, &paths(&["a.log", "b c.txt", "src", "target"]));
+        // Git cannot answer for a file beyond a link.
+        let beyond = ignored(&root.join("link"), &paths(&["link/d.rs"]));
+        fs::remove_dir_all(&root).unwrap();
+        assert!(init.unwrap().success());
+        assert_eq!(
+            listed,
+            Some(paths(&[".gitignore", "b c.txt", "link", "src/d.rs"]))
+        );
+        assert_eq!(asked, paths(&["a.log", "target"]));
+        assert_eq!(beyond, Vec::<PathBuf>::new());
+    }
+
+    #[test]
+    fn nothing_is_ignored_outside_git() {
+        let root = std::env::temp_dir().join(format!("craft-no-git-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let listed = files(&root);
+        let asked = ignored(&root, &[root.join("a.log")]);
+        fs::remove_dir_all(&root).unwrap();
+        assert_eq!(listed, None);
+        assert_eq!(asked, Vec::<PathBuf>::new());
+    }
+
+    #[test]
+    fn status_says_what_changed() {
+        let out = [
+            "# branch.oid 0123456789abcdef0123456789abcdef01234567",
+            "# branch.head main",
+            "# branch.upstream origin/main",
+            "# branch.ab +2 -1",
+            "1 .M N... 100644 100644 100644 0123 0123 src/a b.rs",
+            "1 A. N... 000000 100644 100644 0000 0123 new.rs",
+            "2 R. N... 100644 100644 100644 0123 0123 R100 to.rs",
+            "from.rs",
+            "u UU N... 100644 100644 100644 100644 0123 0123 0123 both.rs",
+            "? notes.txt",
+            "",
+        ]
+        .join("\0");
+        let change = |path: &str, from: Option<&str>, staged, unstaged, conflicted| Change {
+            path: path.into(),
+            from: from.map(Into::into),
+            staged,
+            unstaged,
+            conflicted,
+        };
+        assert_eq!(
+            parse_status(out.as_bytes()),
+            Status {
+                branch: Some("main".to_owned()),
+                commit: Some("0123456".to_owned()),
+                upstream: Some("origin/main".to_owned()),
+                ahead: 2,
+                behind: 1,
+                changes: vec![
+                    change("src/a b.rs", None, '.', 'M', false),
+                    change("new.rs", None, 'A', '.', false),
+                    change("to.rs", Some("from.rs"), 'R', '.', false),
+                    change("both.rs", None, 'U', 'U', true),
+                    change("notes.txt", None, '.', '?', false),
+                ],
+            }
+        );
+    }
+
+    #[test]
+    fn status_before_the_first_commit_or_detached() {
+        let out = "# branch.oid (initial)\0# branch.head (detached)\0";
+        assert_eq!(parse_status(out.as_bytes()), Status::default());
+    }
+
+    #[test]
+    fn branches_are_ours_then_remotes_we_lack() {
+        let out = [
+            "  refs/heads/feature feature",
+            "* refs/heads/main main",
+            "  refs/remotes/origin/HEAD origin/HEAD",
+            "  refs/remotes/origin/feature origin/feature",
+            "  refs/remotes/origin/fix origin/fix",
+        ]
+        .join("\n");
+        let branch = |name: &str, current, remote| Branch {
+            name: name.to_owned(),
+            current,
+            remote,
+        };
+        assert_eq!(
+            parse_branches(&out),
+            vec![
+                branch("feature", false, false),
+                branch("main", true, false),
+                branch("origin/fix", false, true),
+            ]
+        );
+    }
+
+    #[test]
+    fn commits_say_who_and_what() {
+        let out = "abc123\x1fabc\x1fAda, 2 days ago\x1fFix\x1fthe thing\n\
+                   def456\x1fdef\x1fBob, 1 year ago\x1f\n";
+        assert_eq!(
+            parse_commits(out),
+            [
+                Commit {
+                    hash: "abc123".to_owned(),
+                    short: "abc".to_owned(),
+                    subject: "Fix\x1fthe thing".to_owned(),
+                    by: "Ada, 2 days ago".to_owned(),
+                },
+                Commit {
+                    hash: "def456".to_owned(),
+                    short: "def".to_owned(),
+                    subject: String::new(),
+                    by: "Bob, 1 year ago".to_owned(),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn failures_leave_out_hints() {
+        let err = b"error: failed to push some refs\nhint: Updates were rejected\n";
+        assert_eq!(failure(err, b""), "error: failed to push some refs");
+        assert_eq!(
+            failure(b"", b"nothing to commit, working tree clean\n"),
+            "nothing to commit, working tree clean"
+        );
+    }
+}

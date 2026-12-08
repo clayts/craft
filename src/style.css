@@ -1,0 +1,207 @@
+/* An editor being searched shows its selection, the selected match, as when
+   it has the focus, so that it stands out while the find bar has the focus. */
+textview.searched > text > selection {
+  background-color: alpha(@accent_bg_color, 0.3);
+}
+
+/* Hovers, their arrows included, are grey: a quarter of their text's
+   colour over their own, in light and dark style alike, with a popover's
+   shadow. Their text is a few pixels within, on their own colour, rounded to
+   fit, and scrolls to its edges, where shadows show that there is more,
+   rounded as it is, so that they do not darken the grey at its corners. */
+popover.hover > contents,
+popover.hover > arrow {
+  background-color: @popover_bg_color;
+  background-image: linear-gradient(alpha(currentColor, 0.25), alpha(currentColor, 0.25));
+}
+
+popover.hover > contents {
+  padding: 2px;
+}
+
+popover.hover > contents > scrolledwindow {
+  background-color: @popover_bg_color;
+  border-radius: 13px;
+}
+
+popover.hover scrolledwindow.undershoot-top > undershoot.top {
+  box-shadow: none;
+  border-radius: 13px 13px 0 0;
+  background: linear-gradient(to bottom, alpha(@popover_shade_color, 1.5), transparent 8px);
+}
+
+popover.hover scrolledwindow.undershoot-bottom > undershoot.bottom {
+  box-shadow: none;
+  border-radius: 0 0 13px 13px;
+  background: linear-gradient(to top, alpha(@popover_shade_color, 1.5), transparent 8px);
+}
+
+/* The header bar over the editors, and their tab bar, are in a view's
+   colour, as Files has them, rather than the window's. */
+toolbarview.editors {
+  background-color: @view_bg_color;
+}
+
+/* The file tree's rows are closer together than a sidebar's usually are, as
+   there are more of them. */
+listview.navigation-sidebar > row {
+  min-height: 30px;
+}
+
+/* A file tree row's mark for what servers find wrong in its file, or in
+   files in its folder: a dot in the colour of the worst. */
+.problem-dot {
+  min-width: 6px;
+  min-height: 6px;
+  border-radius: 3px;
+  background-color: currentColor;
+}
+
+/* What servers find wrong is marked, wherever it shows, in the colour that
+   underlines it, which Craft names as the configuration or the colour scheme
+   gives it. */
+.problem-error {
+  color: @problem_error;
+}
+
+.problem-warning {
+  color: @problem_warning;
+}
+
+.problem-information {
+  color: @problem_information;
+}
+
+.problem-hint {
+  color: @problem_hint;
+}
+
+/* How many errors are found, on the Diagnostics button: a small dot in the
+   colour of errors, over the button's corner, round for one digit and a pill
+   for more. Its text sits half a pixel lower than a label's would, as
+   digits, rising from the baseline, would otherwise sit high. */
+.badge {
+  font-size: 9px;
+  font-weight: bold;
+  min-width: 8px;
+  min-height: 11.5px;
+  padding: 0.5px 2px 0;
+  border-radius: 6px;
+  background-color: @problem_error;
+  color: @problem_error_text;
+}
+
+/* The completion popup is coloured as a hover is: grey, a quarter of its
+   text's colour over a popover's own, with its list and documentation a
+   couple of pixels within, on a popover's colour, rounded to fit. */
+GtkSourceAssistant.completion {
+  border-radius: 13px;
+  color: @popover_fg_color;
+  background-color: @popover_bg_color;
+  background-image: linear-gradient(alpha(currentColor, 0.25), alpha(currentColor, 0.25));
+}
+
+GtkSourceAssistant.completion > contents > widget > box {
+  margin: 2px;
+  border-radius: 11px;
+  background-color: @popover_bg_color;
+}
+
+/* A completion's documentation fills the popup's height beside the list, a
+   line between them, on the list's right, or on its left, over as wide a
+   margin of the list, which Craft sets. Where they meet, neither is
+   rounded. It scrolls to its edges, where shadows show that there
+   is more, as a hover's do. */
+GtkSourceAssistant.completion scrolledwindow.documentation {
+  box-shadow: inset 1px 0 @borders;
+}
+
+GtkSourceAssistant.completion box.documentation-left > scrolledwindow.documentation {
+  box-shadow: inset -1px 0 @borders;
+}
+
+GtkSourceAssistant.completion scrolledwindow.documentation > undershoot.top {
+  box-shadow: none;
+  border-radius: 0 11px 0 0;
+  background: linear-gradient(to bottom, alpha(@popover_shade_color, 1.5), transparent 8px);
+}
+
+GtkSourceAssistant.completion scrolledwindow.documentation > undershoot.bottom {
+  box-shadow: none;
+  border-radius: 0 0 11px 0;
+  background: linear-gradient(to top, alpha(@popover_shade_color, 1.5), transparent 8px);
+}
+
+GtkSourceAssistant.completion box.documentation-left > scrolledwindow.documentation > undershoot.top {
+  border-radius: 11px 0 0 0;
+}
+
+GtkSourceAssistant.completion box.documentation-left > scrolledwindow.documentation > undershoot.bottom {
+  border-radius: 0 0 0 11px;
+}
+
+GtkSourceAssistant.completion scrolledwindow.documentation scrollbar.vertical {
+  border-radius: 0 11px 11px 0;
+}
+
+GtkSourceAssistant.completion box.documented:not(.documentation-left) list row:first-child,
+GtkSourceAssistant.completion box.documented:not(.documentation-left) scrolledwindow scrollbar.vertical {
+  border-top-right-radius: 0;
+}
+
+GtkSourceAssistant.completion box.documented:not(.documentation-left) scrolledwindow:last-child list row:last-child,
+GtkSourceAssistant.completion box.documented:not(.documentation-left) scrolledwindow:last-child scrollbar.vertical {
+  border-bottom-right-radius: 0;
+}
+
+GtkSourceAssistant.completion box.documentation-left list row:first-child {
+  border-top-left-radius: 0;
+}
+
+GtkSourceAssistant.completion box.documentation-left scrolledwindow:last-child list row:last-child {
+  border-bottom-left-radius: 0;
+}
+
+/* Nor is the list's last proposal, where the documentation is the taller,
+   as it is then not in the popup's corner. */
+GtkSourceAssistant.completion box.documentation-taller scrolledwindow:last-child list row:last-child {
+  border-bottom-left-radius: 0;
+  border-bottom-right-radius: 0;
+}
+
+/* How git says a file has changed, as a letter beside it, in bold. */
+.git-status {
+  font-weight: bold;
+}
+
+/* The banner saying that a file has changed, in the colours of a warning,
+   with stripes across it, as of a hazard. */
+banner.changed > revealer > widget {
+  color: @warning_fg_color;
+  background-color: @warning_bg_color;
+  background-image: repeating-linear-gradient(-45deg,
+    alpha(black, 0.12) 0px, alpha(black, 0.12) 10px,
+    transparent 10px, transparent 20px);
+}
+
+/* The sidebar's toggles, with its pages right below them. */
+headerbar.toggles {
+  min-height: 0;
+}
+
+headerbar.toggles > windowhandle > box {
+  padding-bottom: 0;
+}
+
+/* The cursor's line and character, in an editor's bottom right corner as the
+   cursor moves: small, faint and on the view's own colour, so that it stays
+   out of the way of the text beneath. Its digits are as wide as each other,
+   so that it does not jitter. */
+.cursor-position {
+  font-size: 8pt;
+  font-feature-settings: "tnum";
+  padding: 1px 5px;
+  border-radius: 5px;
+  color: alpha(@view_fg_color, 0.55);
+  background-color: alpha(@view_bg_color, 0.8);
+}
