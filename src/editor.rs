@@ -694,8 +694,8 @@ impl Editor {
         imp.monitor.replace(Some(monitor));
     }
 
-    /// Takes up the file's changing on disk, unless in being saved: reloads
-    /// it if the buffer has no unsaved changes, or else offers to.
+    /// Takes up the file's changing on disk, unless in being saved: offers
+    /// to reload it, keeping the buffer's text, as unsaved, until it is.
     async fn changed(&self) {
         let imp = self.imp();
         if imp.saving.get() {
@@ -714,32 +714,23 @@ impl Editor {
         if info.etag() == *imp.etag.borrow() {
             return;
         }
-        if imp.buffer.is_modified() || !self.load_again(Some(imp.generation.get())).await {
-            imp.banner
-                .set_title(&format!("“{}” has changed", display_name(&self.file())));
-            imp.banner.set_revealed(true);
-        }
+        // The text no longer matches the file's.
+        imp.buffer.set_modified(true);
+        imp.banner
+            .set_title(&format!("“{}” has changed", display_name(&self.file())));
+        imp.banner.set_revealed(true);
     }
 
     /// Reads the file anew in place of the buffer's text, as one action to
     /// undo, keeping the cursor, and the view, where they were.
     async fn reload(&self) {
-        self.load_again(None).await;
-    }
-
-    /// As [`Self::reload`], unless the text has changed since `generation`
-    /// while the file was read, the one case in which it returns false.
-    async fn load_again(&self, generation: Option<u64>) -> bool {
         let imp = self.imp();
         let Ok((bytes, etag)) = self.file().load_contents_future().await else {
-            return true;
+            return;
         };
         let Some(text) = text_of(&bytes) else {
-            return true;
+            return;
         };
-        if generation.is_some_and(|generation| generation != imp.generation.get()) {
-            return false;
-        }
         let (text, crlf) = without_crlf(text);
         let buffer = &imp.buffer;
         // Editing only the lines that differ keeps the cursor and the view in
@@ -749,7 +740,6 @@ impl Editor {
         imp.etag.replace(etag);
         buffer.set_modified(false);
         imp.banner.set_revealed(false);
-        true
     }
 
     /// Has the file's server format it, if it answers in time and the text

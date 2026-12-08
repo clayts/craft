@@ -1,5 +1,5 @@
 //! The sidebar's page for git: the branch checked out, to switch from, its
-//! commits, to check one out, or amend or undo the last, fetching, pulling and pushing, what has
+//! commits, to check one out, fetching, pulling and pushing, what has
 //! changed, to look at, stage, unstage or discard, and a message to commit
 //! it with.
 
@@ -68,13 +68,8 @@ struct Inner {
     changes: gtk::Stack,
     /// The message to commit with, kept until committed with.
     message: gtk::TextBuffer,
-    /// The last commit's message, if there is a commit.
-    last_message: RefCell<Option<String>>,
-    /// The message put in the box, the last commit's, while nothing has
-    /// changed, to take away, unless edited, once something has.
-    shown: RefCell<Option<String>>,
-    /// The button to commit every change, or those staged, or while nothing
-    /// has changed, to amend the last commit's message.
+    /// The button to commit every change, or those staged, shown only while
+    /// something has changed.
     commit: gtk::Button,
     /// The button for the branch's commits, which says which is checked
     /// out, and its label, for that commit.
@@ -142,12 +137,23 @@ impl Default for Git {
 
         let (composer, message, commit) = composer();
 
+        // The composer keeps its height as the page's changes, and is
+        // resized by dragging its top edge.
+        let split = gtk::Paned::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .start_child(&changes)
+            .end_child(&composer)
+            .resize_start_child(true)
+            .resize_end_child(false)
+            .shrink_start_child(false)
+            .shrink_end_child(false)
+            .vexpand(true)
+            .build();
+
         let repository = gtk::Box::new(gtk::Orientation::Vertical, 0);
         repository.append(&controls);
         repository.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-        repository.append(&changes);
-        repository.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-        repository.append(&composer);
+        repository.append(&split);
 
         let widget = gtk::Stack::new();
         widget.add_named(&none, Some("none"));
@@ -165,8 +171,6 @@ impl Default for Git {
             rows,
             changes,
             message,
-            last_message: RefCell::default(),
-            shown: RefCell::default(),
             commit,
             last,
             last_label,
@@ -316,7 +320,7 @@ impl Inner {
             };
             match found {
                 Ok(Some((top, dir, status, last))) => {
-                    inner.show_status(&top, &dir, status, last);
+                    inner.show_status(&top, &dir, status, last.as_deref());
                 }
                 Ok(None) => inner.show_none("The project is not in a git repository.", true),
                 Err(err) => inner.show_none(&err, false),
@@ -336,7 +340,7 @@ impl Inner {
 
     /// Shows the state, `status`, of the work tree at `top`, watching its git
     /// directory, `dir`, and the last commit's message, `last`.
-    fn show_status(self: &Rc<Self>, top: &Path, dir: &Path, status: Status, last: Option<String>) {
+    fn show_status(self: &Rc<Self>, top: &Path, dir: &Path, status: Status, last: Option<&str>) {
         self.watch(dir);
         let moved = self.top.borrow().as_deref() != Some(top);
         self.top.replace(Some(top.to_owned()));
@@ -353,8 +357,7 @@ impl Inner {
         self.last_label
             .set_label(status.commit.as_deref().unwrap_or("No Commits"));
         self.last.set_tooltip_text(Some(
-            last.as_deref()
-                .and_then(|last| last.lines().next())
+            last.and_then(|last| last.lines().next())
                 .unwrap_or("Commits"),
         ));
         for (label, count) in [(&self.behind, status.behind), (&self.ahead, status.ahead)] {
@@ -369,7 +372,6 @@ impl Inner {
         self.push.set_tooltip_text(Some(
             &upstream.map_or("Push".to_owned(), |upstream| format!("Push to {upstream}")),
         ));
-        let clean = status.changes.is_empty();
         if moved || *self.status.borrow() != status {
             let rows = rows(&gio::File::for_path(top), &status);
             self.rows.splice(0, self.rows.n_items(), &rows);
@@ -377,35 +379,11 @@ impl Inner {
                 .set_visible_child_name(if rows.is_empty() { "none" } else { "changes" });
             self.status.replace(status);
         }
-        self.show_message(clean, last);
         self.update_actions();
         // Files' changes may have changed too.
         if let Some(window) = self.window() {
             window.refresh_diffs();
         }
-    }
-
-    /// While nothing has changed, shows in the box the last commit's message,
-    /// `last`, to amend it, unless another is written, and once something
-    /// has, takes it away, unless edited.
-    fn show_message(&self, clean: bool, last: Option<String>) {
-        let untouched = self.untouched();
-        let shown = last.clone().filter(|_| clean && untouched);
-        self.last_message.replace(last);
-        if untouched {
-            let text = shown.clone().unwrap_or_default();
-            // Not anew while it shows, as that moves the cursor.
-            if message(&self.message) != text {
-                self.message.set_text(&text);
-            }
-            self.shown.replace(shown);
-        }
-    }
-
-    /// Whether the box has no message but the one it was given to show.
-    fn untouched(&self) -> bool {
-        let written = message(&self.message);
-        written.is_empty() || self.shown.borrow().as_deref() == Some(&written)
     }
 
     /// Asks git again whenever it changes what is in `dir`, its directory,
@@ -442,20 +420,14 @@ impl Inner {
         let repository = self.top.borrow().is_some();
         let state = State::of(&self.status.borrow());
         let committed = self.status.borrow().commit.is_some();
-        let message = message(&self.message);
-        let written = !message.is_empty();
-        let clean = !state.staged && !state.unstaged && !state.conflicted;
-        // A message other than the last commit's, to give it.
-        let reworded = written && self.last_message.borrow().as_deref() != Some(&message);
-        let (label, action) = if clean && committed {
-            ("_Amend", "git.amend")
-        } else if state.staged_only() {
-            ("Commit _Staged", "git.commit")
+        let written = !message(&self.message).is_empty();
+        self.commit.set_label(if state.staged_only() {
+            "Commit _Staged"
         } else {
-            ("Commit _All", "git.commit")
-        };
-        self.commit.set_label(label);
-        self.commit.set_action_name(Some(action));
+            "Commit _All"
+        });
+        self.commit
+            .set_visible(repository && (state.staged || state.unstaged || state.conflicted));
         for name in self.actions.list_actions() {
             let enabled = !busy
                 && match name.as_str() {
@@ -466,10 +438,6 @@ impl Inner {
                             && !state.conflicted
                             && (state.staged || state.unstaged)
                     }
-                    "amend" => {
-                        repository && committed && !state.conflicted && (state.staged || reworded)
-                    }
-                    "undo-commit" => repository && committed,
                     "stash" => repository && (state.staged || state.unstaged),
                     "reset" => {
                         repository
@@ -618,61 +586,12 @@ impl Inner {
         self.run("Commit", task, move |inner| inner.sent(&written));
     }
 
-    /// Commits what is staged in place of the last commit, with the message
-    /// written, or if none is, the last commit's.
-    fn amend(self: &Rc<Self>) {
-        let written = message(&self.message);
-        let mut args = vec!["commit", "--quiet", "--amend"];
-        if written.is_empty() {
-            args.push("--no-edit");
-        } else {
-            args.extend(["-m", &written]);
-        }
-        let args: Vec<String> = args.into_iter().map(str::to_owned).collect();
-        self.git("Amend", args, move |inner| {
-            inner.sent(&written);
-            inner.toast("Last commit amended");
-        });
-    }
-
     /// Clears the message, as committed with, `sent`, unless another was
     /// written meanwhile.
     fn sent(&self, sent: &str) {
         if !sent.is_empty() && message(&self.message) == sent {
             self.message.set_text("");
         }
-    }
-
-    /// Undoes the last commit, keeping its changes staged, and its message to
-    /// commit again with, unless one is written.
-    fn undo_commit(self: &Rc<Self>) {
-        let Some(top) = self.top.borrow().clone() else {
-            return;
-        };
-        let said = Rc::new(RefCell::new(String::new()));
-        let task = glib::clone!(
-            #[strong]
-            said,
-            async move {
-                if git::run(&top, ["rev-parse", "--verify", "--quiet", "HEAD~1"])
-                    .await
-                    .is_err()
-                {
-                    return Err("The last commit is the first, with none before it".to_owned());
-                }
-                let message = git::run(&top, ["log", "-1", "--format=%B"]).await?;
-                git::run(&top, ["reset", "--soft", "--quiet", "HEAD~1"]).await?;
-                said.replace(String::from_utf8_lossy(&message).trim().to_owned());
-                Ok(())
-            }
-        );
-        self.run("Undo Commit", task, move |inner| {
-            if inner.untouched() {
-                inner.shown.replace(None);
-                inner.message.set_text(&said.take());
-            }
-            inner.toast("Commit undone, its changes staged");
-        });
     }
 
     /// Stages the file at `path`, or unstages it if `unstage`, its old path
@@ -854,7 +773,7 @@ type ActivateWith = fn(&Rc<Inner>, &str);
 
 /// Adds the page's actions to `inner`'s group.
 fn add_actions(inner: &Rc<Inner>) {
-    let plain: [(&str, Activate); 12] = [
+    let plain: [(&str, Activate); 10] = [
         ("init", Inner::init),
         ("fetch", |inner| {
             inner.git("Fetch", ["fetch", "--all", "--quiet"], |inner| {
@@ -866,8 +785,6 @@ fn add_actions(inner: &Rc<Inner>) {
         }),
         ("push", Inner::push),
         ("commit", Inner::commit),
-        ("amend", Inner::amend),
-        ("undo-commit", Inner::undo_commit),
         ("stash", |inner| {
             let args = ["stash", "push", "--include-untracked", "--quiet"];
             inner.git("Stash", args, |inner| inner.toast("Changes stashed"));
@@ -1029,12 +946,15 @@ fn composer() -> (gtk::Box, gtk::TextBuffer, gtk::Button) {
         .transform_to(|_, text: String| Some(text.is_empty()))
         .sync_create()
         .build();
+    // At first as tall as its message, up to a limit, then as tall as its
+    // top edge is dragged.
     let scrolled = gtk::ScrolledWindow::builder()
         .child(&view)
         .hscrollbar_policy(gtk::PolicyType::Never)
         .min_content_height(60)
         .max_content_height(160)
         .propagate_natural_height(true)
+        .vexpand(true)
         .build();
     let overlay = gtk::Overlay::builder().child(&scrolled).build();
     overlay.add_overlay(&placeholder);
@@ -1043,6 +963,7 @@ fn composer() -> (gtk::Box, gtk::TextBuffer, gtk::Button) {
         .use_underline(true)
         .action_name("git.commit")
         .css_classes(["suggested-action"])
+        .visible(false)
         .build();
     let composer = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
@@ -1052,7 +973,7 @@ fn composer() -> (gtk::Box, gtk::TextBuffer, gtk::Button) {
         .margin_start(6)
         .margin_end(6)
         .build();
-    composer.append(&gtk::Frame::builder().child(&overlay).build());
+    composer.append(&gtk::Frame::builder().child(&overlay).vexpand(true).build());
     composer.append(&commit);
     (composer, buffer, commit)
 }
@@ -1160,8 +1081,8 @@ fn commit_button(popover: &gtk::Popover) -> (gtk::MenuButton, gtk::Label) {
     (button, label)
 }
 
-/// The popover listing the branch's commits, to check one out, with buttons
-/// to amend and undo the last. Returns it and its list, for the commits.
+/// The popover listing the branch's commits, to check one out. Returns it
+/// and its list, for the commits.
 fn commit_popover() -> (gtk::Popover, gtk::ListBox) {
     let list = gtk::ListBox::builder()
         .selection_mode(gtk::SelectionMode::None)
@@ -1173,26 +1094,12 @@ fn commit_popover() -> (gtk::Popover, gtk::ListBox) {
         .max_content_height(320)
         .propagate_natural_height(true)
         .build();
-    let buttons = gtk::Box::builder().homogeneous(true).spacing(6).build();
-    for (label, action) in [
-        ("_Amend Last", "git.amend"),
-        ("_Undo Last", "git.undo-commit"),
-    ] {
-        buttons.append(
-            &gtk::Button::builder()
-                .label(label)
-                .use_underline(true)
-                .action_name(action)
-                .build(),
-        );
-    }
     let content = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .spacing(6)
         .width_request(280)
         .build();
     content.append(&scrolled);
-    content.append(&buttons);
     (gtk::Popover::builder().child(&content).build(), list)
 }
 
