@@ -58,8 +58,10 @@ as its box is ticked, and unstages it as it is unticked; discards a file's
 changes not staged, or every change, resetting the files git tracks to the
 commit checked out, moving files git does not track to the trash; and commits,
 with the message written above the button, every change, or if only some are
-staged, those; the button shows only while something has changed, and the box
-for the message is resized by dragging its top edge. Git does not ask for passwords, as there is no terminal to ask in, so
+staged, those; the button shows only while something has changed, and while
+nothing has, the box shows the message of the commit checked out, not to edit,
+keeping the message being written for once something has. The box is resized
+by dragging its top edge. Git does not ask for passwords, as there is no terminal to ask in, so
 pushing and pulling need a credential helper or SSH keys.
 
 Images, such as PNG, JPEG and SVG files, open as pictures to look at, scaled
