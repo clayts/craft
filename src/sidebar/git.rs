@@ -68,14 +68,10 @@ struct Inner {
     changes: gtk::Stack,
     /// The message to commit with, kept until committed with.
     message: gtk::TextBuffer,
-    /// The box for the message, which while nothing has changed shows, not
-    /// to edit, `committed`, the message of the commit checked out.
-    view: gtk::TextView,
-    committed: gtk::TextBuffer,
-    /// Says, over the box, to write a message, while none is.
-    placeholder: gtk::Label,
-    /// The button to commit every change, or those staged, shown only while
+    /// The box for the message and the button to commit, shown only while
     /// something has changed.
+    composer: gtk::Box,
+    /// The button to commit every change, or those staged.
     commit: gtk::Button,
     /// The button for the branch's commits, which says which is checked
     /// out, and its label, for that commit.
@@ -141,13 +137,25 @@ impl Default for Git {
         let rows = gio::ListStore::new::<glib::BoxedAnyObject>();
         let changes = changes_page(&rows);
 
-        let (composer, view, placeholder, commit) = composer();
-        let message = view.buffer();
+        let (composer, message, commit) = composer();
+
+        // The composer keeps its height as the page's changes, and is
+        // resized by dragging its top edge.
+        let split = gtk::Paned::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .start_child(&changes)
+            .end_child(&composer)
+            .resize_start_child(true)
+            .resize_end_child(false)
+            .shrink_start_child(false)
+            .shrink_end_child(false)
+            .vexpand(true)
+            .build();
 
         let repository = gtk::Box::new(gtk::Orientation::Vertical, 0);
         repository.append(&controls);
         repository.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-        repository.append(&split(&changes, &composer));
+        repository.append(&split);
 
         let widget = gtk::Stack::new();
         widget.add_named(&none, Some("none"));
@@ -165,9 +173,7 @@ impl Default for Git {
             rows,
             changes,
             message,
-            view,
-            committed: gtk::TextBuffer::new(None),
-            placeholder,
+            composer: composer.clone(),
             commit,
             last,
             last_label,
@@ -191,10 +197,7 @@ impl Default for Git {
         inner.message.connect_changed(glib::clone!(
             #[weak]
             inner,
-            move |_| {
-                inner.update_placeholder();
-                inner.update_actions();
-            }
+            move |_| inner.update_actions()
         ));
         // The branches, and commits, are listed anew as they show.
         popover.connect_show(glib::clone!(
@@ -379,41 +382,11 @@ impl Inner {
                 .set_visible_child_name(if rows.is_empty() { "none" } else { "changes" });
             self.status.replace(status);
         }
-        self.show_message(last);
         self.update_actions();
         // Files' changes may have changed too.
         if let Some(window) = self.window() {
             window.refresh_diffs();
         }
-    }
-
-    /// While nothing has changed, shows in the box, not to edit, the message
-    /// of the commit checked out, `last`, and otherwise the message to commit
-    /// with, as it was left.
-    fn show_message(&self, last: Option<&str>) {
-        let clean = self.status.borrow().changes.is_empty();
-        let last = last.unwrap_or_default();
-        // Not anew while it shows, as that moves the cursor.
-        if message(&self.committed) != last {
-            self.committed.set_text(last);
-        }
-        let buffer = if clean {
-            &self.committed
-        } else {
-            &self.message
-        };
-        if self.view.buffer() != *buffer {
-            self.view.set_buffer(Some(buffer));
-        }
-        self.view.set_editable(!clean);
-        self.view.set_cursor_visible(!clean);
-        self.update_placeholder();
-    }
-
-    /// Shows the placeholder while the box is for a message, and has none.
-    fn update_placeholder(&self) {
-        self.placeholder
-            .set_visible(self.view.buffer() == self.message && message(&self.message).is_empty());
     }
 
     /// Asks git again whenever it changes what is in `dir`, its directory,
@@ -456,7 +429,7 @@ impl Inner {
         } else {
             "Commit _All"
         });
-        self.commit
+        self.composer
             .set_visible(repository && (state.staged || state.unstaged || state.conflicted));
         for name in self.actions.list_actions() {
             let enabled = !busy
@@ -950,24 +923,9 @@ fn changes_page(rows: &gio::ListStore) -> gtk::Stack {
     changes
 }
 
-/// `changes` above `composer`, which keeps its height as the page's
-/// changes, and is resized by dragging its top edge.
-fn split(changes: &impl IsA<gtk::Widget>, composer: &impl IsA<gtk::Widget>) -> gtk::Paned {
-    gtk::Paned::builder()
-        .orientation(gtk::Orientation::Vertical)
-        .start_child(changes)
-        .end_child(composer)
-        .resize_start_child(true)
-        .resize_end_child(false)
-        .shrink_start_child(false)
-        .shrink_end_child(false)
-        .vexpand(true)
-        .build()
-}
-
 /// The foot of the page: a box for the message to commit with, and the
-/// button to commit. Returns it, the box, its placeholder and the button.
-fn composer() -> (gtk::Box, gtk::TextView, gtk::Label, gtk::Button) {
+/// button to commit. Returns it, the message and the button.
+fn composer() -> (gtk::Box, gtk::TextBuffer, gtk::Button) {
     let view = gtk::TextView::builder()
         .wrap_mode(gtk::WrapMode::WordChar)
         .accepts_tab(false)
@@ -976,6 +934,7 @@ fn composer() -> (gtk::Box, gtk::TextView, gtk::Label, gtk::Button) {
         .left_margin(8)
         .right_margin(8)
         .build();
+    let buffer = view.buffer();
     let placeholder = gtk::Label::builder()
         .label("Message")
         .xalign(0.0)
@@ -984,6 +943,11 @@ fn composer() -> (gtk::Box, gtk::TextView, gtk::Label, gtk::Button) {
         .margin_start(8)
         .can_target(false)
         .css_classes(["dim-label"])
+        .build();
+    buffer
+        .bind_property("text", &placeholder, "visible")
+        .transform_to(|_, text: String| Some(text.is_empty()))
+        .sync_create()
         .build();
     // At first as tall as its message, up to a limit, then as tall as its
     // top edge is dragged.
@@ -1002,7 +966,6 @@ fn composer() -> (gtk::Box, gtk::TextView, gtk::Label, gtk::Button) {
         .use_underline(true)
         .action_name("git.commit")
         .css_classes(["suggested-action"])
-        .visible(false)
         .build();
     let composer = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
@@ -1011,10 +974,11 @@ fn composer() -> (gtk::Box, gtk::TextView, gtk::Label, gtk::Button) {
         .margin_bottom(6)
         .margin_start(6)
         .margin_end(6)
+        .visible(false)
         .build();
     composer.append(&gtk::Frame::builder().child(&overlay).vexpand(true).build());
     composer.append(&commit);
-    (composer, view, placeholder, commit)
+    (composer, buffer, commit)
 }
 
 /// The message written in `buffer`, without the space around it.
