@@ -1,6 +1,6 @@
 # Craft
 
-A minimal code editor for GNOME, written in Rust with GTK 4, libadwaita,
+A code editor for GNOME, written in Rust with GTK 4, libadwaita,
 GtkSourceView and libspelling.
 
 ## Building
