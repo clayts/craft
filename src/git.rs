@@ -199,7 +199,7 @@ pub async fn run<S: AsRef<OsStr>>(
     dir: &Path,
     args: impl IntoIterator<Item = S>,
 ) -> Result<Vec<u8>, String> {
-    let (status, out, err) = spawn(dir, args).await?;
+    let (status, out, err) = spawn(dir, args, None).await?;
     if status == Some(0) {
         Ok(out)
     } else {
@@ -207,15 +207,19 @@ pub async fn run<S: AsRef<OsStr>>(
     }
 }
 
-/// Runs git in `dir` with `args`, as [`run`] does. Returns how it exited,
-/// unless killed, and what it printed, and printed of what went wrong.
+/// Runs git in `dir` with `args`, as [`run`] does, giving it `input`, if
+/// any, to read. Returns how it exited, unless killed, and what it printed,
+/// and printed of what went wrong.
 async fn spawn<S: AsRef<OsStr>>(
     dir: &Path,
     args: impl IntoIterator<Item = S>,
+    input: Option<&[u8]>,
 ) -> Result<(Option<i32>, Vec<u8>, Vec<u8>), String> {
-    let launcher = gio::SubprocessLauncher::new(
-        gio::SubprocessFlags::STDOUT_PIPE | gio::SubprocessFlags::STDERR_PIPE,
-    );
+    let mut flags = gio::SubprocessFlags::STDOUT_PIPE | gio::SubprocessFlags::STDERR_PIPE;
+    if input.is_some() {
+        flags |= gio::SubprocessFlags::STDIN_PIPE;
+    }
+    let launcher = gio::SubprocessLauncher::new(flags);
     launcher.set_cwd(dir);
     // Failing at once, rather than waiting on a prompt that cannot show.
     launcher.setenv("GIT_TERMINAL_PROMPT", "0", true);
@@ -227,7 +231,8 @@ async fn spawn<S: AsRef<OsStr>>(
     let command: Vec<&OsStr> = command.iter().map(OsString::as_os_str).collect();
     let process = (launcher.spawn(&command))
         .map_err(|err| format!("Could not run git: {}", err.message()))?;
-    let (out, err) = (process.communicate_future(None).await)
+    let input = input.map(|input| glib::Bytes::from_owned(input.to_vec()));
+    let (out, err) = (process.communicate_future(input.as_ref()).await)
         .map_err(|err| format!("Could not run git: {}", err.message()))?;
     let out = out.map(|out| out.to_vec()).unwrap_or_default();
     let err = err.map(|err| err.to_vec()).unwrap_or_default();
@@ -245,9 +250,18 @@ pub async fn diff(
     staged: bool,
     untracked: bool,
 ) -> Result<String, String> {
-    let mut args: Vec<&OsStr> = ["diff", "--no-color", "--no-ext-diff", "--find-renames"]
-        .map(OsStr::new)
-        .to_vec();
+    // With the prefixes `git apply` expects, whatever git is configured to
+    // print, so that its hunks can be staged.
+    let mut args: Vec<&OsStr> = [
+        "diff",
+        "--no-color",
+        "--no-ext-diff",
+        "--find-renames",
+        "--src-prefix=a/",
+        "--dst-prefix=b/",
+    ]
+    .map(OsStr::new)
+    .to_vec();
     if untracked {
         args.extend(["--no-index", "--", "/dev/null"].map(OsStr::new));
         args.push(path.as_os_str());
@@ -258,10 +272,69 @@ pub async fn diff(
         args.extend([OsStr::new("--"), path.as_os_str()]);
         args.extend(from.map(Path::as_os_str));
     }
-    let (status, out, err) = spawn(top, args).await?;
+    let (status, out, err) = spawn(top, args, None).await?;
     // Comparing files outside the index, git exits with 1 if they differ.
     if status == Some(0) || (untracked && status == Some(1)) {
         Ok(String::from_utf8_lossy(&out).into_owned())
+    } else {
+        Err(failure(&err, &out))
+    }
+}
+
+/// For each hunk of `diff`, as [`diff`] gives it, in order, a patch making
+/// the change that hunk alone makes, for [`apply`], or `None` for a hunk that
+/// cannot be applied alone: one of a file renamed or copied, as the patch
+/// would rename or copy it too, or of a file in conflict, whose diff is
+/// combined. A change of mode is left out of the patch, to stay as it is.
+pub fn hunk_patches(diff: &str) -> Vec<Option<String>> {
+    let mut patches = Vec::new();
+    // The file's header, whether its hunks apply alone, and the hunk so far.
+    let mut header = String::new();
+    let mut alone = false;
+    let mut hunk: Option<String> = None;
+    let mut done = |hunk: Option<String>, header: &str, alone: bool| {
+        if let Some(hunk) = hunk {
+            patches.push(alone.then(|| format!("{header}{hunk}")));
+        }
+    };
+    for line in diff.split_inclusive('\n') {
+        if line.starts_with("diff ") {
+            done(hunk.take(), &header, alone);
+            line.clone_into(&mut header);
+            alone = line.starts_with("diff --git ");
+        } else if line.starts_with("@@") {
+            done(hunk.take(), &header, alone);
+            alone &= !line.starts_with("@@@");
+            hunk = Some(line.to_owned());
+        } else if let Some(hunk) = &mut hunk {
+            hunk.push_str(line);
+        } else if ["rename ", "copy "]
+            .iter()
+            .any(|kind| line.starts_with(kind))
+        {
+            alone = false;
+        } else if !line.starts_with("old mode ") && !line.starts_with("new mode ") {
+            header.push_str(line);
+        }
+    }
+    done(hunk, &header, alone);
+    patches
+}
+
+/// Applies `patch`, of the work tree at `top`, to the index if `cached`, or
+/// else to the work tree, undoing it instead if `reverse`.
+pub async fn apply(top: &Path, patch: &str, cached: bool, reverse: bool) -> Result<(), String> {
+    let mut args = vec!["apply", "--whitespace=nowarn"];
+    if cached {
+        args.push("--cached");
+    }
+    if reverse {
+        args.push("--reverse");
+    }
+    args.push("-");
+    let (status, out, err) = spawn(top, args, Some(patch.as_bytes())).await?;
+    if status == Some(0) {
+        Ok(())
     } else {
         Err(failure(&err, &out))
     }
@@ -609,8 +682,8 @@ mod tests {
     use gtk::glib;
 
     use super::{
-        Branch, Change, Status, check_ignore, delete_branch, failure, files, merge_message,
-        parse_branches, parse_status, status,
+        Branch, Change, Status, apply, check_ignore, delete_branch, diff, failure, files,
+        hunk_patches, merge_message, parse_branches, parse_status, status,
     };
 
     /// What git says it ignores of `paths`, all in `folder`.
@@ -881,6 +954,106 @@ mod tests {
             theirs,
             "refs/heads/ahead\nrefs/heads/main\nrefs/heads/pushed\n"
         );
+    }
+
+    #[test]
+    fn hunks_are_patches_of_their_own() {
+        let diff = "diff --git a/f b/f\nold mode 100644\nnew mode 100755\nindex 1..2\n\
+                    --- a/f\n+++ b/f\n@@ -1 +1 @@\n-a\n+b\n@@ -9 +9 @@ g\n-c\n+d\n\
+                    \\ No newline at end of file\n";
+        let header = "diff --git a/f b/f\nindex 1..2\n--- a/f\n+++ b/f\n";
+        assert_eq!(
+            hunk_patches(diff),
+            [
+                Some(format!("{header}@@ -1 +1 @@\n-a\n+b\n")),
+                Some(format!(
+                    "{header}@@ -9 +9 @@ g\n-c\n+d\n\\ No newline at end of file\n"
+                )),
+            ]
+        );
+        let renamed = "diff --git a/f b/g\nsimilarity index 90%\nrename from f\n\
+                       rename to g\n--- a/f\n+++ b/g\n@@ -1 +1 @@\n-a\n+b\n";
+        let combined = "diff --cc f\nindex 1,2..3\n--- a/f\n+++ b/f\n\
+                        @@@ -1,1 -1,1 +1,1 @@@\n- a\n -b\n++c\n";
+        assert_eq!(hunk_patches(renamed), [None]);
+        assert_eq!(hunk_patches(combined), [None]);
+        assert_eq!(hunk_patches(""), [] as [Option<String>; 0]);
+    }
+
+    #[test]
+    fn hunks_stage_unstage_and_discard_alone() {
+        let top = std::env::temp_dir().join(format!("craft-hunks-{}", std::process::id()));
+        fs::create_dir_all(&top).unwrap();
+        let git = |args: &[&str]| {
+            let out = Command::new("git")
+                .args(args)
+                .current_dir(&top)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        };
+        let lines = |changed: &[usize]| -> String {
+            (0..20)
+                .map(|line| {
+                    if changed.contains(&line) {
+                        format!("changed {line}\n")
+                    } else {
+                        format!("line {line}\n")
+                    }
+                })
+                .collect()
+        };
+        git(&["init", "-q", "-b", "main"]);
+        // Prefixes that `git apply` would not expect, unless overridden.
+        git(&["config", "diff.noprefix", "true"]);
+        git(&["config", "user.name", "Craft"]);
+        git(&["config", "user.email", "craft@example.com"]);
+        fs::write(top.join("f"), lines(&[])).unwrap();
+        git(&["add", "f"]);
+        git(&["commit", "-q", "-m", "first"]);
+        // Far enough apart to be hunks of their own.
+        fs::write(top.join("f"), lines(&[1, 18])).unwrap();
+        let path = Path::new("f");
+        let context = glib::MainContext::new();
+        let hunks = |staged| {
+            hunk_patches(
+                &context
+                    .block_on(diff(&top, path, None, staged, false))
+                    .unwrap(),
+            )
+        };
+        let apply = |hunk: &Option<String>, cached, reverse| {
+            context.block_on(apply(&top, hunk.as_deref().unwrap(), cached, reverse))
+        };
+
+        let unstaged = hunks(false);
+        assert_eq!(unstaged.len(), 2);
+        // Staging the second hunk stages it alone.
+        assert_eq!(apply(&unstaged[1], true, false), Ok(()));
+        let staged = git(&["show", ":f"]);
+        let (left, staged_after) = (hunks(false), hunks(true));
+        // Unstaging it puts it back.
+        assert_eq!(apply(&staged_after[0], true, true), Ok(()));
+        let unstaged_again = git(&["show", ":f"]);
+        // Discarding the first leaves the second.
+        assert_eq!(apply(&unstaged[0], false, true), Ok(()));
+        let discarded = fs::read_to_string(top.join("f")).unwrap();
+        // A hunk no longer there cannot be applied.
+        let stale = apply(&unstaged[0], false, true);
+        fs::remove_dir_all(&top).unwrap();
+
+        assert_eq!(staged, lines(&[18]));
+        assert_eq!(left.len(), 1);
+        assert!(left[0].as_deref().unwrap().contains("+changed 1\n"));
+        assert_eq!(staged_after.len(), 1);
+        assert_eq!(unstaged_again, lines(&[]));
+        assert_eq!(discarded, lines(&[18]));
+        assert!(stale.is_err());
     }
 
     #[test]

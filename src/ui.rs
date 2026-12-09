@@ -160,6 +160,25 @@ impl Drop for Timer {
     }
 }
 
+/// Asks in a dialog over `widget`, with `heading` and `body`, whether to do
+/// what a destructive button, `label`, does. Returns whether to.
+pub async fn confirm(
+    widget: &impl IsA<gtk::Widget>,
+    heading: &str,
+    body: &str,
+    label: &str,
+) -> bool {
+    let dialog = adw::AlertDialog::builder()
+        .heading(heading)
+        .body(body)
+        .default_response("cancel")
+        .close_response("cancel")
+        .build();
+    dialog.add_responses(&[("cancel", "_Cancel"), ("confirm", label)]);
+    dialog.set_response_appearance("confirm", adw::ResponseAppearance::Destructive);
+    dialog.choose_future(Some(widget)).await == "confirm"
+}
+
 /// `file`'s path, with the home folder as `~`, or else its URI.
 pub fn location(file: &gio::File) -> String {
     let path = file.parse_name().to_string();

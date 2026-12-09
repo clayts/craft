@@ -149,8 +149,7 @@ mod imp {
             // the window was not active.
             obj.connect_is_active_notify(|obj| {
                 if obj.is_active() {
-                    obj.imp().git.refresh();
-                    obj.refresh_diffs();
+                    obj.refresh_changes();
                 }
             });
             obj.update_state();
@@ -520,6 +519,13 @@ impl Window {
         }
     }
 
+    /// Has git's page in the sidebar and the tabs showing changes ask git
+    /// again what has changed, as it may have.
+    pub fn refresh_changes(&self) {
+        self.imp().git.refresh();
+        self.refresh_diffs();
+    }
+
     /// Has the tabs showing changes ask git for them again, as they may have
     /// changed.
     pub fn refresh_diffs(&self) {
@@ -646,8 +652,7 @@ impl Window {
             self.report("save", &file, err);
         }
         // What git says has changed, as it may have.
-        self.imp().git.refresh();
-        self.refresh_diffs();
+        self.refresh_changes();
         result.is_ok()
     }
 

@@ -1,8 +1,10 @@
 //! A tab showing how a file has changed, as git says: what is staged, or
 //! what is not, as the hunks of a unified diff, the lines added and removed
-//! each on a colour of its own.
+//! each on a colour of its own, and on each hunk, buttons to stage or
+//! discard it, or to unstage it.
 
 use std::path::PathBuf;
+use std::rc::Rc;
 
 use adw::prelude::*;
 use adw::subclass::prelude::*;
@@ -10,6 +12,8 @@ use gtk::{gdk, gio, glib};
 use sourceview::prelude::*;
 
 use crate::git;
+use crate::ui::{confirm, display_name};
+use crate::window::Window;
 
 /// Which of a file's changes a diff shows, in which work tree.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -24,8 +28,48 @@ pub struct Target {
     pub untracked: bool,
 }
 
+/// What a hunk's button does with it.
+#[derive(Clone, Copy, PartialEq)]
+enum Action {
+    Stage,
+    Unstage,
+    Discard,
+}
+
+impl Action {
+    /// What the actions are for the hunks of the changes that `target`
+    /// picks: none for a file git does not track, which is staged whole.
+    fn of(target: &Target) -> &'static [Self] {
+        if target.untracked {
+            &[]
+        } else if target.staged {
+            &[Self::Unstage]
+        } else {
+            &[Self::Stage, Self::Discard]
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Stage => "Stage",
+            Self::Unstage => "Unstage",
+            Self::Discard => "Discard",
+        }
+    }
+
+    /// Whether it applies the hunk to the index, rather than the work tree.
+    fn cached(self) -> bool {
+        self != Self::Discard
+    }
+
+    /// Whether it undoes the hunk, rather than making its change.
+    fn reverse(self) -> bool {
+        self != Self::Stage
+    }
+}
+
 mod imp {
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::marker::PhantomData;
 
     use adw::prelude::*;
@@ -51,6 +95,10 @@ mod imp {
         pub(super) view: sourceview::View,
         pub(super) buffer: sourceview::Buffer,
         pub(super) loading: Latest,
+        /// Whether git is applying a hunk, which another then waits for.
+        pub(super) applying: Cell<bool>,
+        /// The buttons on the hunks shown.
+        pub(super) buttons: RefCell<Vec<gtk::Box>>,
     }
 
     #[glib::object_subclass]
@@ -202,8 +250,8 @@ impl Diff {
     /// Shows the diff that git gave, or that it failed.
     fn show(&self, result: Result<String, String>) {
         let imp = self.imp();
-        let text = match result {
-            Ok(text) => hunks(&text),
+        let (text, patches) = match result {
+            Ok(diff) => (hunks(&diff), git::hunk_patches(&diff)),
             Err(err) => {
                 imp.none.set_title("Could Not Show Changes");
                 imp.none.set_description(Some(&err));
@@ -220,11 +268,25 @@ impl Diff {
         // Where it was scrolled to, kept as it is shown anew.
         let scrolled = imp.view.vadjustment().map(|adjustment| adjustment.value());
         let buffer = &imp.buffer;
+        // Taken out before the text they are anchored in, as GTK takes one
+        // out mid-edit otherwise, and crashes if the pointer is over it.
+        for buttons in imp.buttons.take() {
+            imp.view.remove(&buttons);
+        }
         buffer.set_text(&text);
+        let actions = Action::of(&imp.target.borrow());
+        let mut patches = patches.into_iter();
         for (line, tag) in (0..).zip(tags(&text)) {
             let Some(tag) = tag else {
                 continue;
             };
+            // Each hunk's header, in the order of the patches.
+            if tag == "hunk"
+                && let Some(patch) = patches.next().flatten()
+                && !actions.is_empty()
+            {
+                self.add_buttons(line, &Rc::from(patch), actions);
+            }
             let (Some(start), Some(mut end)) =
                 (buffer.iter_at_line(line), buffer.iter_at_line(line))
             else {
@@ -239,6 +301,81 @@ impl Diff {
             // Once laid out, for the height it scrolls through.
             glib::idle_add_local_once(move || adjustment.set_value(value));
         }
+    }
+}
+
+impl Diff {
+    /// Puts a button for each of `actions` at the end of `line`, a hunk's
+    /// header, to do with the hunk, as `patch`.
+    fn add_buttons(&self, line: i32, patch: &Rc<str>, actions: &[Action]) {
+        let imp = self.imp();
+        let Some(mut end) = imp.buffer.iter_at_line(line) else {
+            return;
+        };
+        end.forward_to_line_end();
+        let anchor = imp.buffer.create_child_anchor(&mut end);
+        let buttons = gtk::Box::builder()
+            .spacing(6)
+            .margin_start(12)
+            .valign(gtk::Align::Center)
+            .build();
+        for &action in actions {
+            let button = gtk::Button::builder()
+                .label(action.label())
+                .css_classes(["hunk-action"])
+                .build();
+            if action == Action::Discard {
+                button.add_css_class("destructive-action");
+            }
+            let diff = self.downgrade();
+            let patch = Rc::clone(patch);
+            button.connect_clicked(move |_| {
+                if let Some(diff) = diff.upgrade() {
+                    diff.apply(action, Rc::clone(&patch));
+                }
+            });
+            buttons.append(&button);
+        }
+        imp.view.add_child_at_anchor(&buttons, &anchor);
+        imp.buttons.borrow_mut().push(buttons);
+    }
+
+    /// Does `action` with a hunk, as `patch`, once asked whether to if it
+    /// discards it, then asks git again what has changed.
+    fn apply(&self, action: Action, patch: Rc<str>) {
+        if self.imp().applying.get() {
+            return;
+        }
+        let top = self.imp().target.borrow().top.clone();
+        let name = display_name(&self.file());
+        let diff = self.downgrade();
+        glib::spawn_future_local(async move {
+            if action == Action::Discard {
+                let Some(window) = diff.upgrade().and_then(|diff| diff.root()) else {
+                    return;
+                };
+                let body = format!("These changes to “{name}” will be lost.");
+                if !confirm(&window, "Discard Changes?", &body, "_Discard").await {
+                    return;
+                }
+            }
+            match diff.upgrade() {
+                Some(diff) if !diff.imp().applying.replace(true) => {}
+                _ => return,
+            }
+            let result = git::apply(&top, &patch, action.cached(), action.reverse()).await;
+            let Some(diff) = diff.upgrade() else {
+                return;
+            };
+            diff.imp().applying.set(false);
+            let Some(window) = diff.root().and_downcast::<Window>() else {
+                return;
+            };
+            if let Err(err) = result {
+                window.failed(action.label(), &err);
+            }
+            window.refresh_changes();
+        });
     }
 }
 

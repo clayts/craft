@@ -16,7 +16,7 @@ use gtk::{gio, glib, pango};
 use crate::diff::Target;
 use crate::git::{self, Branch, Change, Status};
 use crate::sidebar::listing::{self, list_item};
-use crate::ui::{Latest, Timer, display_name, menu_on_click};
+use crate::ui::{Latest, Timer, confirm, display_name, menu_on_click};
 use crate::window::Window;
 
 /// How long after git's own files change the page asks git again, so that a
@@ -874,20 +874,6 @@ fn add_actions(inner: &Rc<Inner>) {
         ));
         inner.actions.add_action(&action);
     }
-}
-
-/// Asks in a dialog over `window`, with `heading` and `body`, whether to do
-/// what a destructive button, `label`, does. Returns whether to.
-async fn confirm(window: &Window, heading: &str, body: &str, label: &str) -> bool {
-    let dialog = adw::AlertDialog::builder()
-        .heading(heading)
-        .body(body)
-        .default_response("cancel")
-        .close_response("cancel")
-        .build();
-    dialog.add_responses(&[("cancel", "_Cancel"), ("confirm", label)]);
-    dialog.set_response_appearance("confirm", adw::ResponseAppearance::Destructive);
-    dialog.choose_future(Some(window)).await == "confirm"
 }
 
 /// The page saying that the project is not in a work tree, and its button

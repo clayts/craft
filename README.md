@@ -57,7 +57,9 @@ does, so neither unless merged into the branch checked out; fetches, pruning
 branches gone from the remote, pulls and pushes, a branch without an upstream to
 the remote, `origin` or else the first; stashes changes, and applies, pops or
 drops the stash; shows how a file has changed, staged or not, in a tab, as it is
-clicked; stages a file as its box is ticked, and unstages it as it is unticked;
+clicked, with buttons on each hunk to stage it or, once confirmed, discard it, or
+if staged, to unstage it, except in a file git does not track, in conflict, or
+renamed; stages a file as its box is ticked, and unstages it as it is unticked;
 discards a file's changes, unstaging any that are staged first, or every change,
 resetting the files git tracks to the commit checked out, moving files git does
 not track to the trash; and commits, with the message written above the button,
