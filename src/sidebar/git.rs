@@ -1,7 +1,7 @@
 //! The sidebar's page for git: the branch checked out, to switch from,
 //! fetching, pulling and pushing, what has changed, to look at, stage,
-//! unstage or discard, and buttons to commit it, asking for a message, or
-//! discard it all.
+//! unstage or discard, each clicked twice, and buttons to commit it, asking
+//! for a message, or discard it all.
 
 use std::cell::{Cell, RefCell};
 use std::ffi::OsString;
@@ -16,7 +16,9 @@ use gtk::{gio, glib, pango};
 use crate::diff::Target;
 use crate::git::{self, Branch, Change, Status};
 use crate::sidebar::listing::{self, list_item};
-use crate::ui::{Latest, Timer, confirm, display_name, menu_on_click};
+use crate::ui::{
+    DISCARD_ICON, Latest, Timer, click_twice, confirm, disarm, display_name, menu_on_click,
+};
 use crate::window::Window;
 
 /// How long after git's own files change the page asks git again, so that a
@@ -123,7 +125,7 @@ impl Default for Git {
         let rows = gio::ListStore::new::<glib::BoxedAnyObject>();
         let changes = changes_page(&rows);
 
-        let (foot, commit) = foot();
+        let (foot, commit, discard) = foot();
         changes.set_vexpand(true);
 
         let repository = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -164,6 +166,12 @@ impl Default for Git {
         }));
         let inner = &git.0;
         add_actions(inner);
+        if let Some(reset) = inner.actions.lookup_action("reset") {
+            reset
+                .bind_property("enabled", &discard, "sensitive")
+                .sync_create()
+                .build();
+        }
         // The branches are listed anew as they show.
         popover.connect_show(glib::clone!(
             #[weak]
@@ -563,13 +571,11 @@ impl Inner {
         self.git(if unstage { "Unstage" } else { "Stage" }, args, |_| {});
     }
 
-    /// Discards the changes to the file at `path`, once asked whether to,
-    /// unstaging them first if any are staged: a file that git then does not
-    /// track goes to the trash, and a renamed one comes back as it was.
+    /// Discards the changes to the file at `path`, unstaging them first if
+    /// any are staged: a file that git then does not track goes to the
+    /// trash, and a renamed one comes back as it was.
     fn discard(self: &Rc<Self>, path: &str) {
-        let (Some(top), Some(change), Some(window)) =
-            (self.top.borrow().clone(), self.change(path), self.window())
-        else {
+        let (Some(top), Some(change)) = (self.top.borrow().clone(), self.change(path)) else {
             return;
         };
         let file = gio::File::for_path(top.join(path));
@@ -579,129 +585,73 @@ impl Inner {
         // The file renamed, back where it was, unless another is there now.
         let restored =
             (change.from.clone()).filter(|from| change.staged == 'R' && !top.join(from).exists());
-        let name = display_name(&file);
-        let body = match (staged, untracked) {
-            (true, true) => format!("“{name}” will be unstaged and moved to the trash."),
-            (false, true) => format!("“{name}” will be moved to the trash."),
-            (true, false) => format!("Changes to “{name}” will be unstaged and discarded."),
-            (false, false) => {
-                format!("Changes to “{name}” that are not staged will be lost.")
-            }
-        };
-        let inner = Rc::downgrade(self);
         let path = path.to_owned();
-        glib::spawn_future_local(async move {
-            if !confirm(&window, "Discard Changes?", &body, "_Discard").await {
-                return;
+        let task = async move {
+            if staged {
+                let mut unstage: Vec<OsString> = vec![
+                    "reset".into(),
+                    "--quiet".into(),
+                    "--".into(),
+                    (&path).into(),
+                ];
+                unstage.extend(change.from.map(OsString::from));
+                git::run(&top, unstage).await?;
             }
-            let Some(inner) = inner.upgrade() else {
-                return;
-            };
-            let task = async move {
-                if staged {
-                    let mut unstage: Vec<OsString> = vec![
-                        "reset".into(),
-                        "--quiet".into(),
-                        "--".into(),
-                        (&path).into(),
-                    ];
-                    unstage.extend(change.from.map(OsString::from));
-                    git::run(&top, unstage).await?;
-                }
-                if untracked {
-                    match file.trash_future(glib::Priority::DEFAULT).await {
-                        // Gone already, as one added then deleted is.
-                        Err(err) if !err.matches(gio::IOErrorEnum::NotFound) => {
-                            return Err(err.message().to_owned());
-                        }
-                        _ => {}
+            if untracked {
+                match file.trash_future(glib::Priority::DEFAULT).await {
+                    // Gone already, as one added then deleted is.
+                    Err(err) if !err.matches(gio::IOErrorEnum::NotFound) => {
+                        return Err(err.message().to_owned());
                     }
-                } else {
-                    git::run(&top, ["restore", "--worktree", "--", &path]).await?;
+                    _ => {}
                 }
-                if let Some(from) = restored {
-                    let restore: [OsString; 4] = [
-                        "restore".into(),
-                        "--worktree".into(),
-                        "--".into(),
-                        from.into(),
-                    ];
-                    git::run(&top, restore).await?;
-                }
-                Ok(())
-            };
-            inner.run("Discard", task, |_| {});
-        });
+            } else {
+                git::run(&top, ["restore", "--worktree", "--", &path]).await?;
+            }
+            if let Some(from) = restored {
+                let restore: [OsString; 4] = [
+                    "restore".into(),
+                    "--worktree".into(),
+                    "--".into(),
+                    from.into(),
+                ];
+                git::run(&top, restore).await?;
+            }
+            Ok(())
+        };
+        self.run("Discard", task, |_| {});
     }
 
-    /// Discards every change, staged or not, once asked whether to,
-    /// resetting the files git tracks to the commit checked out, and moving
-    /// those it does not track to the trash.
+    /// Discards every change, staged or not, resetting the files git tracks
+    /// to the commit checked out, and moving those it does not track to the
+    /// trash.
     fn reset(self: &Rc<Self>) {
-        let (Some(top), Some(window), Some(commit)) = (
-            self.top.borrow().clone(),
-            self.window(),
-            self.status.borrow().commit.clone(),
-        ) else {
+        let Some(top) = self.top.borrow().clone() else {
             return;
         };
-        let (untracked, tracked) = {
-            let status = self.status.borrow();
-            let (untracked, tracked): (Vec<&Change>, Vec<&Change>) = status
-                .changes
-                .iter()
-                .partition(|change| change.unstaged == '?');
-            let paths = |changes: Vec<&Change>| -> Vec<PathBuf> {
-                changes
-                    .into_iter()
-                    .map(|change| change.path.clone())
-                    .collect()
-            };
-            (paths(untracked), paths(tracked))
+        let status = self.status.borrow();
+        let (untracked, tracked): (Vec<&Change>, Vec<&Change>) =
+            (status.changes.iter()).partition(|change| change.unstaged == '?');
+        let paths = |changes: Vec<&Change>| -> Vec<PathBuf> {
+            (changes.into_iter())
+                .map(|change| change.path.clone())
+                .collect()
         };
-        let files = |count: usize| {
-            if count == 1 {
-                "1 file".to_owned()
-            } else {
-                format!("{count} files")
+        let (untracked, tracked) = (paths(untracked), paths(tracked));
+        drop(status);
+        let task = async move {
+            if !tracked.is_empty() {
+                git::run(&top, ["reset", "--hard", "--quiet", "HEAD"]).await?;
             }
+            for path in untracked {
+                (gio::File::for_path(top.join(path)))
+                    .trash_future(glib::Priority::DEFAULT)
+                    .await
+                    .map_err(|err| err.message().to_owned())?;
+            }
+            Ok(())
         };
-        let mut said = Vec::new();
-        if !tracked.is_empty() {
-            said.push(format!(
-                "Changes to {} will be lost, as they are reset to {commit}.",
-                files(tracked.len())
-            ));
-        }
-        if !untracked.is_empty() {
-            said.push(format!(
-                "{} that git does not track will be moved to the trash.",
-                files(untracked.len())
-            ));
-        }
-        let body = said.join(" ");
-        let inner = Rc::downgrade(self);
-        glib::spawn_future_local(async move {
-            if !confirm(&window, "Discard Changes?", &body, "_Discard").await {
-                return;
-            }
-            let Some(inner) = inner.upgrade() else {
-                return;
-            };
-            let task = async move {
-                if !tracked.is_empty() {
-                    git::run(&top, ["reset", "--hard", "--quiet", "HEAD"]).await?;
-                }
-                for path in untracked {
-                    (gio::File::for_path(top.join(path)))
-                        .trash_future(glib::Priority::DEFAULT)
-                        .await
-                        .map_err(|err| err.message().to_owned())?;
-                }
-                Ok(())
-            };
-            inner.run("Discard", task, |_| {});
-        });
+        self.run("Discard", task, |_| {});
     }
 
     /// Drops the latest stash, once asked whether to.
@@ -912,8 +862,8 @@ fn changes_page(rows: &gio::ListStore) -> gtk::Stack {
 }
 
 /// The foot of the page: the buttons to commit, and to discard every
-/// change. Returns it and the button to commit.
-fn foot() -> (gtk::Box, gtk::Button) {
+/// change, clicked twice. Returns it and the buttons.
+fn foot() -> (gtk::Box, gtk::Button, gtk::Button) {
     let commit = gtk::Button::builder()
         .label("Commit _All")
         .use_underline(true)
@@ -923,9 +873,10 @@ fn foot() -> (gtk::Box, gtk::Button) {
     let discard = gtk::Button::builder()
         .label("_Discard All")
         .use_underline(true)
-        .action_name("git.reset")
-        .css_classes(["destructive-action"])
         .build();
+    click_twice(&discard, |discard| {
+        let _ = discard.activate_action("git.reset", None);
+    });
     let foot = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .spacing(6)
@@ -937,7 +888,7 @@ fn foot() -> (gtk::Box, gtk::Button) {
         .build();
     foot.append(&commit);
     foot.append(&discard);
-    (foot, commit)
+    (foot, commit, discard)
 }
 
 /// A message to commit with, as written: its subject, and its description.
@@ -1334,25 +1285,18 @@ fn item(label: &str, action: &str, target: Option<&str>) -> gio::MenuItem {
     item
 }
 
-/// The menu of what can be done with `row`'s file.
-fn row_menu(
-    Row {
-        section, change, ..
-    }: &Row,
-) -> gio::Menu {
+/// The menu of what can be done with `row`'s file, but show its changes,
+/// as clicking it does, or discard them, as its button does.
+fn row_menu(Row { change, .. }: &Row) -> gio::Menu {
     let menu = gio::Menu::new();
     let path = change.path.to_string_lossy();
-    let path = Some(path.as_ref());
-    // Clicking the row shows the changes.
-    if *section != Section::Conflicts {
-        menu.append_item(&item("Discard Changes…", "discard", path));
-    }
-    menu.append_item(&item("Open File", "open", path));
+    menu.append_item(&item("Open File", "open", Some(path.as_ref())));
     menu
 }
 
 /// Makes the rows of the changes: a letter for how a file has changed, its
-/// name and folder, and a box to tick to stage it, or untick to unstage it.
+/// name and folder, a button to discard its changes, clicked twice, and a box
+/// to tick to stage it, or untick to unstage it.
 fn factory() -> gtk::SignalListItemFactory {
     let factory = gtk::SignalListItemFactory::new();
     factory.connect_setup(|_, item| {
@@ -1367,12 +1311,35 @@ fn factory() -> gtk::SignalListItemFactory {
             .ellipsize(pango::EllipsizeMode::End)
             .use_markup(true)
             .build();
+        let discard = gtk::Button::builder()
+            .icon_name(DISCARD_ICON)
+            .tooltip_text("Discard Changes")
+            .valign(gtk::Align::Center)
+            .css_classes(["discard"])
+            .build();
+        let shown = item.downgrade();
+        click_twice(&discard, move |discard| {
+            let Some(object) = (shown.upgrade())
+                .and_then(|item| item.item())
+                .and_downcast::<glib::BoxedAnyObject>()
+            else {
+                return;
+            };
+            let path = object
+                .borrow::<Row>()
+                .change
+                .path
+                .to_string_lossy()
+                .to_variant();
+            let _ = discard.activate_action("git.discard", Some(&path));
+        });
         let check = gtk::CheckButton::builder()
             .valign(gtk::Align::Center)
             .build();
         let content = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         content.append(&letter);
         content.append(&name);
+        content.append(&discard);
         content.append(&check);
         let shown = item.downgrade();
         content.add_controller(menu_on_click(move |_| {
@@ -1395,10 +1362,12 @@ fn bind(item: &gtk::ListItem) {
     };
     let letter = content.first_child();
     let name = letter.as_ref().and_then(gtk::Widget::next_sibling);
-    let check = name.as_ref().and_then(gtk::Widget::next_sibling);
-    let (Some(letter), Some(name), Some(check)) = (
+    let discard = name.as_ref().and_then(gtk::Widget::next_sibling);
+    let check = discard.as_ref().and_then(gtk::Widget::next_sibling);
+    let (Some(letter), Some(name), Some(discard), Some(check)) = (
         letter.and_downcast::<gtk::Label>(),
         name.and_downcast::<gtk::Label>(),
+        discard.and_downcast::<gtk::Button>(),
         check.and_downcast::<gtk::CheckButton>(),
     ) else {
         return;
@@ -1421,6 +1390,9 @@ fn bind(item: &gtk::ListItem) {
         Some(from) => format!("{path}, renamed from {}", from.to_string_lossy()),
         None => path.clone(),
     }));
+    // A conflict is resolved, not discarded.
+    disarm(&discard);
+    discard.set_visible(*section != Section::Conflicts);
     // Whether the box is ticked, and what unticking or ticking it does.
     let (ticked, tooltip, action) = match section {
         Section::Staged => (true, "Unstage", "git.unstage"),

@@ -59,16 +59,19 @@ the remote, `origin` or else the first; stashes changes, and applies, pops or
 drops the stash; shows how a file has changed since the commit checked out, in a
 tab, as it is clicked, with a box in the gutter by each hunk, and by each line
 changed as the pointer is over it, ticked if it is staged, to tick, to stage it,
-or untick, to unstage it, and a button to discard it, once confirmed, except in
-a file in conflict, binary, a link or a submodule; stages a file as its box is
-ticked, and unstages it as it is unticked; discards a file's changes, unstaging
-any that are staged first, or every change, resetting the files git tracks to
-the commit checked out, moving files git does not track to the trash; and
+or untick, to unstage it, and a button to discard it, except in a file in
+conflict, binary, a link or a submodule; stages a file as its box is ticked,
+and unstages it as it is unticked; discards a file's changes, by a button beside
+it, unstaging any that are staged first, or every change, resetting the files
+git tracks to the commit checked out, moving files git does not track to the
+trash; and
 commits, with a subject and a description asked for in a dialog, kept if it is
 cancelled, those staged, or if none are, every change, or a merge under way,
 only those staged, with its message as git suggests it; the buttons to commit
 and to discard every change show only while something has changed or a merge is
-under way. The page's button counts the files that have changed. Git
+under way. A button to discard turns red as it is clicked, and discards only if
+clicked again before the pointer leaves it. The page's button counts the files
+that have changed. Git
 does not ask for passwords, as there is no terminal to ask in, so pushing and
 pulling need a credential helper or SSH keys.
 

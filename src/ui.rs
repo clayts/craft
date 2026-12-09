@@ -179,6 +179,39 @@ pub async fn confirm(
     dialog.choose_future(Some(widget)).await == "confirm"
 }
 
+/// The icon of what discards changes.
+pub const DISCARD_ICON: &str = "craft-discard-symbolic";
+
+/// The style of a button made with [`click_twice`], clicked once: red.
+const ARMED: &str = "armed";
+
+/// Makes `button` one to click twice: clicked, it turns red, and clicked
+/// again, it does `act`, unless the pointer has left it between, when it
+/// turns back. Not the focus, which a list takes from it as it is pressed.
+pub fn click_twice(button: &gtk::Button, act: impl Fn(&gtk::Button) + 'static) {
+    button.connect_clicked(move |button| {
+        if button.has_css_class(ARMED) {
+            button.remove_css_class(ARMED);
+            act(button);
+        } else {
+            button.add_css_class(ARMED);
+        }
+    });
+    let motion = gtk::EventControllerMotion::new();
+    motion.connect_leave(|motion| {
+        if let Some(button) = motion.widget() {
+            button.remove_css_class(ARMED);
+        }
+    });
+    button.add_controller(motion);
+}
+
+/// Turns `button`, made with [`click_twice`], back from red, as what it
+/// would act on changes.
+pub fn disarm(button: &gtk::Button) {
+    button.remove_css_class(ARMED);
+}
+
 /// Shows all of `text`, a failure of `what`, such as a server, in a dialog
 /// over `parent`, to read or copy.
 pub fn details(parent: &impl IsA<gtk::Widget>, what: &str, text: &str) {

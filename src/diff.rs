@@ -17,7 +17,6 @@ use sourceview::prelude::*;
 use self::gutter::{Control, Kind};
 use self::model::{Action, Check, Content, Row, Shown, Writes};
 use crate::git;
-use crate::ui::{confirm, display_name};
 use crate::window::Window;
 
 /// Which work tree a diff is in, and where its file was before.
@@ -65,6 +64,9 @@ mod imp {
         pub(super) pointer: Cell<Option<(i32, f32)>>,
         /// The gutter's boxes and buttons.
         pub(super) controls: RefCell<Vec<Control>>,
+        /// The line whose button to discard was clicked, turning it red, to
+        /// discard its changes if clicked again.
+        pub(super) armed: Cell<Option<i32>>,
         /// Whether git is writing changes, which others then wait for.
         pub(super) writing: Cell<bool>,
     }
@@ -277,6 +279,7 @@ impl Diff {
         let buffer = &imp.buffer;
         if buffer.text(&buffer.start_iter(), &buffer.end_iter(), true) != shown.text {
             buffer.set_text(&shown.text);
+            imp.armed.take();
         }
         buffer.remove_all_tags(&buffer.start_iter(), &buffer.end_iter());
         for (line, row) in (0..).zip(&shown.rows) {
@@ -311,7 +314,8 @@ impl Diff {
     }
 
     /// Notes where the pointer is over the view, if it is, redrawing the
-    /// gutter as its line, or where it is across, changes.
+    /// gutter as its line, or where it is across, changes, and turning a
+    /// button to discard back from red as the pointer leaves it.
     #[expect(clippy::cast_possible_truncation, reason = "pixels fit")]
     fn point(&self, at: Option<(f64, f64)>) {
         let imp = self.imp();
@@ -320,11 +324,25 @@ impl Diff {
             let (_, y) = view.window_to_buffer_coords(gtk::TextWindowType::Widget, 0, y as i32);
             (view.line_at_y(y).0.line(), x as f32)
         });
-        if imp.pointer.replace(pointer) != pointer {
-            for control in imp.controls.borrow().iter() {
-                control.queue_draw();
-            }
+        if imp.pointer.replace(pointer) == pointer {
+            return;
         }
+        let controls = imp.controls.borrow();
+        if let Some(line) = imp.armed.get()
+            && !(controls.iter()).any(|control| {
+                control.kind() == Kind::Discard && self.is_pointer_over(control, line)
+            })
+        {
+            imp.armed.take();
+        }
+        for control in controls.iter() {
+            control.queue_draw();
+        }
+    }
+
+    /// Whether the button to discard by `line` has been clicked once.
+    fn is_armed(&self, line: i32) -> bool {
+        self.imp().armed.get() == Some(line)
     }
 
     /// Whether the pointer is over `widget`, of the gutter, by `line`.
@@ -355,7 +373,7 @@ impl Diff {
 
     /// Does what the control of `kind` by `line` does: stages its changes,
     /// unless all are staged, when it unstages them, or discards them, once
-    /// asked whether to.
+    /// clicked a second time.
     fn activate(&self, line: i32, kind: Kind) {
         let Some(check) = self.control(line) else {
             return;
@@ -363,7 +381,14 @@ impl Diff {
         let action = match kind {
             Kind::Check if check == Check::On => Action::Unstage,
             Kind::Check => Action::Stage,
-            Kind::Discard => Action::Discard,
+            Kind::Discard if self.imp().armed.take() == Some(line) => Action::Discard,
+            Kind::Discard => {
+                self.imp().armed.set(Some(line));
+                for control in self.imp().controls.borrow().iter() {
+                    control.queue_draw();
+                }
+                return;
+            }
         };
         let changes = {
             let shown = self.imp().shown.borrow();
@@ -383,13 +408,6 @@ impl Diff {
             let Some(window) = diff.root().and_downcast::<Window>() else {
                 return;
             };
-            if action == Action::Discard {
-                let name = display_name(&diff.file());
-                let body = format!("These changes to “{name}” will be lost.");
-                if !confirm(&window, "Discard Changes?", &body, "_Discard").await {
-                    return;
-                }
-            }
             if diff.imp().writing.replace(true) {
                 return;
             }

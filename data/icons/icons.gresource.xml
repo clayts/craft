@@ -4,10 +4,12 @@
      50.0's, and for git's own, and its hammer, for
      fixes; the Nix snowflake, from
      NixOS's artwork; and, named craft-*, Seti's and Simple Icons', in one
-     colour, as COPYING says; and Craft's own, for a stash. -->
+     colour, as COPYING says; and Craft's own, for a stash, and for
+     discarding changes. -->
 <gresources>
   <gresource prefix="/io/github/clayts/Craft/icons">
     <file>scalable/apps/io.github.clayts.Craft.svg</file>
+    <file>scalable/actions/craft-discard-symbolic.svg</file>
     <file>scalable/actions/vcs-stash-symbolic.svg</file>
     <file>scalable/mimetypes/application-x-php-symbolic.svg</file>
     <file>scalable/mimetypes/builder-build-symbolic.svg</file>

@@ -1,7 +1,8 @@
 //! The diff tab's gutter: beside each hunk's header, and beside a changed
 //! line as the pointer is over it, a box ticked if its changes are staged,
 //! to tick, to stage them, or untick, to unstage them, and a button to
-//! discard them.
+//! discard them, which turns red as it is clicked, and discards them if it
+//! is clicked again.
 
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
@@ -10,6 +11,7 @@ use sourceview::prelude::*;
 
 use super::Diff;
 use super::model::Check;
+use crate::ui::DISCARD_ICON;
 
 /// Which of the controls a renderer draws.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -19,9 +21,11 @@ pub enum Kind {
     Discard,
 }
 
-/// How wide the gutter is for each control, and how big the box is.
+/// How wide the gutter is for each control, how big the box and the button
+/// are, and the button's icon.
 const WIDTH: i32 = 24;
 const BOX: f32 = 14.0;
+const BUTTON: f32 = 18.0;
 const ICON: f32 = 16.0;
 const ICON_PIXELS: i32 = 16;
 
@@ -94,7 +98,12 @@ mod imp {
             let obj = self.obj();
             match self.kind.get() {
                 Kind::Check => obj.draw_check(snapshot, line, check),
-                Kind::Discard => obj.draw_discard(snapshot, line, diff.is_pointer_over(&*obj, at)),
+                Kind::Discard => obj.draw_discard(
+                    snapshot,
+                    line,
+                    diff.is_pointer_over(&*obj, at),
+                    diff.is_armed(at),
+                ),
             }
         }
     }
@@ -116,10 +125,15 @@ impl Control {
         control.imp().kind.set(kind);
         control.imp().diff.set(Some(diff));
         if kind == Kind::Discard {
-            // Its colour, as the pointer is over it.
-            control.add_css_class("error");
+            // Its colour, red, as it is clicked once.
+            control.add_css_class("diff-discard");
         }
         control
+    }
+
+    /// Which of the controls it draws.
+    pub fn kind(&self) -> Kind {
+        self.imp().kind.get()
     }
 
     /// Draws a box like a check button's, by `line`, ticked as `check` is.
@@ -152,28 +166,35 @@ impl Control {
         snapshot.append_stroke(&tick.to_path(), &stroke, &white);
     }
 
-    /// Draws a bin by `line`, in the colour of an error if the pointer is
-    /// `over` it, or else faintly.
-    fn draw_discard(&self, snapshot: &gtk::Snapshot, line: u32, over: bool) {
+    /// Draws a button by `line`, grey, a little darker if the pointer is
+    /// `over` it, or red if `armed`, as clicked once, with a cross on it.
+    fn draw_discard(&self, snapshot: &gtk::Snapshot, line: u32, over: bool, armed: bool) {
+        // In the text's colour, as a button's is, not the gutter's fainter one.
+        let text = self.view().color();
+        let (fill, cross) = if armed {
+            (self.color(), gdk::RGBA::WHITE)
+        } else {
+            let mut fill = text;
+            fill.set_alpha(if over { 0.15 } else { 0.1 });
+            (fill, text)
+        };
+        let (x, y) = self.align_cell(line, BUTTON, BUTTON);
+        let rect = graphene::Rect::new(x, y, BUTTON, BUTTON);
+        snapshot.push_rounded_clip(&gsk::RoundedRect::from_rect(rect, 5.0));
+        snapshot.append_color(&fill, &rect);
+        snapshot.pop();
         let icon = gtk::IconTheme::for_display(&self.display()).lookup_icon(
-            "user-trash-symbolic",
+            DISCARD_ICON,
             &[],
             ICON_PIXELS,
             self.scale_factor(),
             self.direction(),
             gtk::IconLookupFlags::empty(),
         );
-        let color = if over {
-            self.color()
-        } else {
-            let mut color = self.parent().map_or(self.color(), |parent| parent.color());
-            color.set_alpha(color.alpha() * 0.6);
-            color
-        };
         let (x, y) = self.align_cell(line, ICON, ICON);
         snapshot.save();
         snapshot.translate(&graphene::Point::new(x, y));
-        icon.snapshot_symbolic(snapshot, ICON.into(), ICON.into(), &[color]);
+        icon.snapshot_symbolic(snapshot, ICON.into(), ICON.into(), &[cross]);
         snapshot.restore();
     }
 }
