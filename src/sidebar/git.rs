@@ -592,12 +592,13 @@ impl Inner {
         let restored =
             (change.from.clone()).filter(|from| change.staged == 'R' && !top.join(from).exists());
         let name = display_name(&file);
-        let body = if untracked {
-            format!("“{name}” will be moved to the trash.")
-        } else if staged {
-            format!("Changes to “{name}”, staged or not, will be lost.")
-        } else {
-            format!("Changes to “{name}” that are not staged will be lost.")
+        let body = match (staged, untracked) {
+            (true, true) => format!("“{name}” will be unstaged and moved to the trash."),
+            (false, true) => format!("“{name}” will be moved to the trash."),
+            (true, false) => format!("Changes to “{name}” will be unstaged and discarded."),
+            (false, false) => {
+                format!("Changes to “{name}” that are not staged will be lost.")
+            }
         };
         let inner = Rc::downgrade(self);
         let path = path.to_owned();
