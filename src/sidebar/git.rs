@@ -1039,7 +1039,7 @@ fn stash_menu() -> gio::Menu {
 fn branch_popover(actions: &gio::SimpleActionGroup) -> (gtk::Popover, gtk::ListBox) {
     let list = gtk::ListBox::builder()
         .selection_mode(gtk::SelectionMode::None)
-        .css_classes(["navigation-sidebar"])
+        .css_classes(["navigation-sidebar", "branches"])
         .build();
     let scrolled = gtk::ScrolledWindow::builder()
         .child(&list)

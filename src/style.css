@@ -48,6 +48,14 @@ listview.navigation-sidebar > row {
   min-height: 30px;
 }
 
+/* The branch list's rows, and so the highlight of the one under the pointer,
+   are as wide as the field for a new branch beneath them, without the inset
+   that a sidebar's rows have. */
+list.navigation-sidebar.branches > row {
+  margin-left: 0;
+  margin-right: 0;
+}
+
 /* The button to delete a branch, which takes the place of the tick that
    marks the branch checked out, as the pointer is over its row, is no larger
    than the tick, so that the row stays as it is. */
