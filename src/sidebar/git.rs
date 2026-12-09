@@ -1059,17 +1059,37 @@ fn branch_popover(actions: &gio::SimpleActionGroup) -> (gtk::Popover, gtk::ListB
     (popover, list)
 }
 
-/// Lists `branches` in `list`, the work tree's own and its remotes'
-/// together, each by its name without its remote's, which its tooltip
-/// gives in full, the one checked out marked.
+/// Lists `branches` in `list`: those here that track none of the remotes'
+/// branches, under a heading saying so, then each remote's, under its name,
+/// the one checked out marked. A remote's switches to the branch here that
+/// tracks it, or makes one to.
 fn fill_branches(list: &gtk::ListBox, branches: &[Branch]) {
+    let mut group = None;
     for branch in branches {
+        let place = branch.remote.as_deref().unwrap_or("Local only");
+        if group != Some(place) {
+            let heading = gtk::Label::builder()
+                .label(place)
+                .xalign(0.0)
+                .margin_top(if group.is_some() { 6 } else { 0 })
+                .ellipsize(pango::EllipsizeMode::End)
+                .css_classes(["heading", "dim-label"])
+                .build();
+            list.append(
+                &gtk::ListBoxRow::builder()
+                    .child(&heading)
+                    .activatable(false)
+                    .selectable(false)
+                    .build(),
+            );
+            group = Some(place);
+        }
         let check = gtk::Image::builder()
             .icon_name("object-select-symbolic")
             .opacity(if branch.current { 1.0 } else { 0.0 })
             .build();
         let name = gtk::Label::builder()
-            .label(branch.short())
+            .label(&branch.name)
             .xalign(0.0)
             .hexpand(true)
             .ellipsize(pango::EllipsizeMode::End)
@@ -1077,17 +1097,18 @@ fn fill_branches(list: &gtk::ListBox, branches: &[Branch]) {
         let content = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         content.append(&check);
         content.append(&name);
+        let full_name = branch.full_name();
         let row = gtk::ListBoxRow::builder()
             .child(&content)
-            .tooltip_text(&branch.name)
+            .tooltip_text(&full_name)
             .build();
         if !branch.current {
-            row.set_action_name(Some(if branch.remote.is_some() {
-                "git.track"
-            } else {
-                "git.switch"
-            }));
-            row.set_action_target_value(Some(&branch.name.to_variant()));
+            let (action, target) = match &branch.local {
+                Some(local) => ("git.switch", local.clone()),
+                None => ("git.track", full_name),
+            };
+            row.set_action_name(Some(action));
+            row.set_action_target_value(Some(&target.to_variant()));
         }
         list.append(&row);
     }

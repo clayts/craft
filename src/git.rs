@@ -431,34 +431,38 @@ fn parse_status(out: &[u8]) -> Status {
 /// A branch that can be checked out.
 #[derive(Debug, PartialEq)]
 pub struct Branch {
-    /// Its name, as `git switch` takes it: for a remote's, `origin/main`.
+    /// Its name, without its remote's: `main` for `origin/main`.
     pub name: String,
-    /// Whether it is checked out.
-    pub current: bool,
-    /// The remote it is a branch of, if it is a remote's, with no branch of
-    /// the same name here.
+    /// The remote it is a branch of, or none for a branch here that tracks
+    /// none of the remotes' branches.
     pub remote: Option<String>,
+    /// The branch here to switch to for it: itself, or for a remote's, the
+    /// one that tracks it, if any.
+    pub local: Option<String>,
+    /// Whether it, or for a remote's, the branch here that tracks it, is
+    /// checked out.
+    pub current: bool,
 }
 
 impl Branch {
-    /// Its name without its remote's, as a branch switched to from it would
-    /// have: `main` for `origin/main`.
-    pub fn short(&self) -> &str {
-        (self.remote.as_deref())
-            .and_then(|remote| self.name.strip_prefix(remote)?.strip_prefix('/'))
-            .unwrap_or(&self.name)
+    /// Its name with its remote's, as `git switch --track` takes it:
+    /// `origin/main`.
+    pub fn full_name(&self) -> String {
+        match &self.remote {
+            Some(remote) => format!("{remote}/{}", self.name),
+            None => self.name.clone(),
+        }
     }
 }
 
-/// The branches of the work tree at `top`: its own, and its remotes' that it
-/// has none of the same name for, one of each name, `origin`'s if it has it,
-/// together, by name without the remote's.
+/// The branches of the work tree at `top`: its own that track none of its
+/// remotes' branches, by name, then each remote's, `origin`'s first, by name.
 pub async fn branches(top: &Path) -> Result<Vec<Branch>, String> {
     let out = run(
         top,
         [
             "for-each-ref",
-            "--format=%(HEAD) %(refname) %(refname:lstrip=2)",
+            "--format=%(HEAD) %(refname) %(upstream)",
             "refs/heads",
             "refs/remotes",
         ],
@@ -470,40 +474,56 @@ pub async fn branches(top: &Path) -> Result<Vec<Branch>, String> {
 /// The branches that `git for-each-ref` lists in `out`, as [`branches`]
 /// asks.
 fn parse_branches(out: &str) -> Vec<Branch> {
-    let mut local = Vec::new();
-    let mut remote = Vec::new();
+    // The branches here, each checked out or not, with what it tracks.
+    let mut ours: Vec<(&str, bool, &str)> = Vec::new();
+    // The remotes' branches, each by its reference, its remote and its name.
+    let mut theirs: Vec<(&str, &str, &str)> = Vec::new();
     for line in out.lines() {
         // The mark of the branch checked out, `*`, or else a space, first.
         let Some((head, rest)) = line.split_at_checked(1) else {
             continue;
         };
-        let Some((reference, name)) = rest.trim_start().split_once(' ') else {
-            continue;
-        };
-        if reference.starts_with("refs/heads/") {
-            local.push(Branch {
-                name: name.to_owned(),
-                current: head == "*",
-                remote: None,
-            });
-        } else if !reference.ends_with("/HEAD")
-            && let Some((from, _)) = name.split_once('/')
+        let mut fields = rest.trim_start().splitn(2, ' ');
+        let reference = fields.next().unwrap_or_default();
+        let upstream = fields.next().unwrap_or_default().trim();
+        if let Some(name) = reference.strip_prefix("refs/heads/") {
+            ours.push((name, head == "*", upstream));
+        } else if let Some(name) = reference.strip_prefix("refs/remotes/")
+            && !reference.ends_with("/HEAD")
+            && let Some((remote, name)) = name.split_once('/')
         {
-            remote.push(Branch {
-                name: name.to_owned(),
-                current: false,
-                remote: Some(from.to_owned()),
-            });
+            theirs.push((reference, remote, name));
         }
     }
-    remote.retain(|theirs| !local.iter().any(|ours| ours.name == theirs.short()));
-    // One of each name, `origin`'s if it has it.
+    let mut branches: Vec<Branch> = (ours.iter())
+        .filter(|(_, _, upstream)| !theirs.iter().any(|(reference, ..)| reference == upstream))
+        .map(|&(name, current, _)| Branch {
+            name: name.to_owned(),
+            remote: None,
+            local: Some(name.to_owned()),
+            current,
+        })
+        .collect();
+    branches.sort_by(|a, b| a.name.cmp(&b.name));
+    let mut remotes: Vec<Branch> = (theirs.iter())
+        .map(|&(reference, remote, name)| {
+            let tracking = ours.iter().find(|(_, _, upstream)| *upstream == reference);
+            Branch {
+                name: name.to_owned(),
+                remote: Some(remote.to_owned()),
+                local: tracking.map(|(local, ..)| (*local).to_owned()),
+                current: tracking.is_some_and(|(_, current, _)| *current),
+            }
+        })
+        .collect();
     let elsewhere = |branch: &Branch| branch.remote.as_deref() != Some("origin");
-    remote.sort_by(|a, b| (a.short().cmp(b.short())).then_with(|| elsewhere(a).cmp(&elsewhere(b))));
-    remote.dedup_by(|a, b| a.short() == b.short());
-    local.extend(remote);
-    local.sort_by(|a, b| a.short().cmp(b.short()));
-    local
+    remotes.sort_by(|a, b| {
+        (elsewhere(a).cmp(&elsewhere(b)))
+            .then_with(|| a.remote.cmp(&b.remote))
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    branches.extend(remotes);
+    branches
 }
 
 /// The remote to push the work tree at `top`'s branches to, if it has any:
@@ -637,33 +657,38 @@ mod tests {
     }
 
     #[test]
-    fn branches_are_ours_and_remotes_we_lack_by_name() {
+    fn branches_are_ours_alone_then_each_remotes() {
         let out = [
-            "  refs/heads/feature feature",
-            "* refs/heads/main main",
-            "  refs/remotes/origin/HEAD origin/HEAD",
-            "  refs/remotes/origin/feature origin/feature",
-            "  refs/remotes/origin/fix origin/fix",
-            "  refs/remotes/fork/fix fork/fix",
-            "  refs/remotes/fork/docs fork/docs",
+            "  refs/heads/feature refs/remotes/origin/feature",
+            "* refs/heads/main refs/remotes/origin/main",
+            "  refs/heads/scratch ",
+            "  refs/heads/stale refs/remotes/origin/stale",
+            "  refs/remotes/origin/HEAD ",
+            "  refs/remotes/origin/main ",
+            "  refs/remotes/origin/feature ",
+            "  refs/remotes/fork/fix ",
+            "  refs/remotes/fork/feature/x ",
         ]
         .join("\n");
-        let branch = |name: &str, current, remote: Option<&str>| Branch {
+        let branch = |name: &str, remote: Option<&str>, local: Option<&str>, current| Branch {
             name: name.to_owned(),
-            current,
             remote: remote.map(str::to_owned),
+            local: local.map(str::to_owned),
+            current,
         };
         let branches = parse_branches(&out);
         assert_eq!(
             branches,
             vec![
-                branch("fork/docs", false, Some("fork")),
-                branch("feature", false, None),
-                branch("origin/fix", false, Some("origin")),
-                branch("main", true, None),
+                branch("scratch", None, Some("scratch"), false),
+                branch("stale", None, Some("stale"), false),
+                branch("feature", Some("origin"), Some("feature"), false),
+                branch("main", Some("origin"), Some("main"), true),
+                branch("feature/x", Some("fork"), None, false),
+                branch("fix", Some("fork"), None, false),
             ]
         );
-        assert_eq!(branches[2].short(), "fix");
+        assert_eq!(branches[4].full_name(), "fork/feature/x");
     }
 
     #[test]
