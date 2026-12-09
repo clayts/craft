@@ -245,7 +245,7 @@ impl Inner {
         let inner = Rc::downgrade(self);
         self.refreshing.run(async move {
             let found = match git::work_tree(&root).await {
-                Ok(Some((top, dir))) => match git::status(&top).await {
+                Ok(Some((top, dir))) => match git::status(&top, &dir).await {
                     Ok(status) => Ok(Some((top, dir, status))),
                     Err(err) => Err(err),
                 },
@@ -301,6 +301,13 @@ impl Inner {
         self.push.set_tooltip_text(Some(
             &upstream.map_or("Push".to_owned(), |upstream| format!("Push to {upstream}")),
         ));
+        // A merge just begun, with the message git suggests, unless another
+        // is written.
+        if let Some(suggested) = (status.merge.as_deref())
+            .filter(|_| self.status.borrow().merge.is_none() && message(&self.message).is_empty())
+        {
+            self.message.set_text(suggested);
+        }
         if moved || *self.status.borrow() != status {
             let rows = rows(&gio::File::for_path(top), &status);
             self.rows.splice(0, self.rows.n_items(), &rows);
@@ -353,11 +360,14 @@ impl Inner {
         let written = !message(&self.message).is_empty();
         self.commit.set_label(if state.staged {
             "Commit _Staged"
-        } else {
+        } else if state.unstaged {
             "Commit _All"
+        } else {
+            "Commit _Merge"
         });
-        self.composer
-            .set_visible(repository && (state.staged || state.unstaged || state.conflicted));
+        self.composer.set_visible(
+            repository && (state.staged || state.unstaged || state.conflicted || state.merging),
+        );
         for name in self.actions.list_actions() {
             let enabled = !busy
                 && match name.as_str() {
@@ -366,7 +376,7 @@ impl Inner {
                         repository
                             && written
                             && !state.conflicted
-                            && (state.staged || state.unstaged)
+                            && (state.staged || state.unstaged || state.merging)
                     }
                     "stash" => repository && (state.staged || state.unstaged),
                     "reset" => {
@@ -1004,12 +1014,15 @@ fn message(buffer: &gtk::TextBuffer) -> String {
 }
 
 /// What the work tree's changes are: whether any are staged, any are not,
-/// and any conflict.
+/// and any conflict, and whether a merge is under way, to commit even with
+/// none.
 #[derive(Clone, Copy)]
+#[expect(clippy::struct_excessive_bools, reason = "what is so, or not")]
 struct State {
     staged: bool,
     unstaged: bool,
     conflicted: bool,
+    merging: bool,
 }
 
 impl State {
@@ -1019,6 +1032,7 @@ impl State {
             staged: (changes.iter()).any(|change| !change.conflicted && change.staged != '.'),
             unstaged: (changes.iter()).any(|change| !change.conflicted && change.unstaged != '.'),
             conflicted: changes.iter().any(|change| change.conflicted),
+            merging: status.merge.is_some(),
         }
     }
 }

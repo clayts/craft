@@ -312,6 +312,9 @@ pub struct Status {
     /// How many commits its upstream has that the branch has not.
     pub behind: u32,
     pub changes: Vec<Change>,
+    /// While a merge is under way, the message git suggests committing it
+    /// with, without its comments, or `None` if none is.
+    pub merge: Option<String>,
 }
 
 /// A file that has changed, by its path from the top of the work tree.
@@ -329,8 +332,9 @@ pub struct Change {
     pub conflicted: bool,
 }
 
-/// The state of the work tree at `top`, its top.
-pub async fn status(top: &Path) -> Result<Status, String> {
+/// The state of the work tree at `top`, its top, with `dir` its git
+/// directory.
+pub async fn status(top: &Path, dir: &Path) -> Result<Status, String> {
     let out = run(
         top,
         [
@@ -342,7 +346,27 @@ pub async fn status(top: &Path) -> Result<Status, String> {
         ],
     )
     .await?;
-    Ok(parse_status(&out))
+    let mut status = parse_status(&out);
+    if gio::File::for_path(dir.join("MERGE_HEAD")).query_exists(gio::Cancellable::NONE) {
+        let suggested = gio::File::for_path(dir.join("MERGE_MSG"))
+            .load_contents_future()
+            .await
+            .map(|(bytes, _)| merge_message(&bytes));
+        status.merge = Some(suggested.unwrap_or_default());
+    }
+    Ok(status)
+}
+
+/// The message in `bytes`, as git writes it to suggest one, without the
+/// lines it comments out.
+fn merge_message(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes)
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .collect::<Vec<_>>()
+        .join("\n")
+        .trim()
+        .to_owned()
 }
 
 /// The state that `git status --porcelain=v2 --branch -z` gives in `out`.
@@ -585,8 +609,8 @@ mod tests {
     use gtk::glib;
 
     use super::{
-        Branch, Change, Status, check_ignore, delete_branch, failure, files, parse_branches,
-        parse_status,
+        Branch, Change, Status, check_ignore, delete_branch, failure, files, merge_message,
+        parse_branches, parse_status, status,
     };
 
     /// What git says it ignores of `paths`, all in `folder`.
@@ -685,8 +709,15 @@ mod tests {
                     change("both.rs", None, 'U', 'U', true),
                     change("notes.txt", None, '.', '?', false),
                 ],
+                merge: None,
             }
         );
+    }
+
+    #[test]
+    fn merge_messages_are_without_comments() {
+        let written = "Merge branch 'other'\n\n# Conflicts:\n#\tf\n";
+        assert_eq!(merge_message(written.as_bytes()), "Merge branch 'other'");
     }
 
     #[test]
@@ -728,6 +759,52 @@ mod tests {
             ]
         );
         assert_eq!(branches[4].full_name(), "fork/feature/x");
+    }
+
+    #[test]
+    fn a_merge_resolved_as_it_was_is_still_to_commit() {
+        let top = std::env::temp_dir().join(format!("craft-merge-{}", std::process::id()));
+        fs::create_dir_all(&top).unwrap();
+        let git = |args: &[&str]| {
+            let out = Command::new("git")
+                .args(args)
+                .current_dir(&top)
+                .output()
+                .unwrap();
+            out.status.success()
+        };
+        assert!(git(&["init", "-q", "-b", "main"]));
+        for (args, file) in [
+            (&["config", "user.name", "Craft"][..], None),
+            (&["config", "user.email", "craft@example.com"], None),
+            (&["commit", "-q", "-m", "first"], Some("first")),
+            (&["switch", "-q", "-c", "other"], None),
+            (&["commit", "-q", "-am", "theirs"], Some("theirs")),
+            (&["switch", "-q", "main"], None),
+            (&["commit", "-q", "-am", "ours"], Some("ours")),
+        ] {
+            if let Some(text) = file {
+                fs::write(top.join("f"), text).unwrap();
+                assert!(git(&["add", "f"]));
+            }
+            assert!(git(args));
+        }
+        // It conflicts, then is resolved as it was on the branch.
+        assert!(!git(&["merge", "-q", "other"]));
+        let conflicted = glib::MainContext::new().block_on(status(&top, &top.join(".git")));
+        fs::write(top.join("f"), "ours").unwrap();
+        assert!(git(&["add", "f"]));
+        let resolved = glib::MainContext::new().block_on(status(&top, &top.join(".git")));
+        assert!(git(&["commit", "-q", "-m", "merged"]));
+        let committed = glib::MainContext::new().block_on(status(&top, &top.join(".git")));
+        fs::remove_dir_all(&top).unwrap();
+        let conflicted = conflicted.unwrap();
+        assert!(conflicted.changes[0].conflicted);
+        assert_eq!(conflicted.merge.as_deref(), Some("Merge branch 'other'"));
+        let resolved = resolved.unwrap();
+        assert!(resolved.changes.is_empty());
+        assert_eq!(resolved.merge.as_deref(), Some("Merge branch 'other'"));
+        assert_eq!(committed.unwrap().merge, None);
     }
 
     #[test]

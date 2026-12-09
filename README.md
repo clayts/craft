@@ -61,9 +61,10 @@ clicked; stages a file as its box is ticked, and unstages it as it is unticked;
 discards a file's changes, unstaging any that are staged first, or every change,
 resetting the files git tracks to the commit checked out, moving files git does
 not track to the trash; and commits, with the message written above the button,
-those staged, or if none are, every change; the box and the button show only
-while something has changed, and the box is resized by dragging its top edge.
-The page's button counts the files that have changed. Git does not ask for
+those staged, or if none are, every change, or a merge under way, its message as
+git suggests it; the box and the button show only while something has changed or
+a merge is under way, and the box is resized by dragging its top edge. The
+page's button counts the files that have changed. Git does not ask for
 passwords, as there is no terminal to ask in, so pushing and pulling need a
 credential helper or SSH keys.
 
