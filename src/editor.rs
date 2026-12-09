@@ -145,11 +145,9 @@ mod imp {
             view.set_buffer(Some(&self.buffer));
             view.set_monospace(true);
             view.set_show_line_numbers(crate::config::get().line_numbers);
-            // The text starts where the header bar's sidebar button does, 6
-            // pixels in, as a diff's does; line numbers have their own gap.
-            if !crate::config::get().line_numbers {
-                view.set_left_margin(6);
-            }
+            // The text starts 12 pixels in, past any line numbers, as GNOME
+            // Text Editor's does, and a diff's.
+            view.set_left_margin(12);
             view.set_highlight_current_line(true);
             view.set_auto_indent(true);
             view.set_smart_backspace(true);

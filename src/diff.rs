@@ -151,7 +151,8 @@ impl Diff {
         view.set_editable(false);
         view.set_top_margin(6);
         view.set_bottom_margin(6);
-        view.set_left_margin(6);
+        // As far in as an editor's text.
+        view.set_left_margin(12);
         view.set_right_margin(6);
 
         imp.none.set_title("No Changes");
