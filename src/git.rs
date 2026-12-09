@@ -435,29 +435,23 @@ pub struct Branch {
     pub name: String,
     /// Whether it is checked out.
     pub current: bool,
-    /// Whether it is a remote's, with no branch of the same name here.
-    pub remote: bool,
+    /// The remote it is a branch of, if it is a remote's, with no branch of
+    /// the same name here.
+    pub remote: Option<String>,
 }
 
 impl Branch {
     /// Its name without its remote's, as a branch switched to from it would
     /// have: `main` for `origin/main`.
     pub fn short(&self) -> &str {
-        if self.remote {
-            short(&self.name)
-        } else {
-            &self.name
-        }
+        (self.remote.as_deref())
+            .and_then(|remote| self.name.strip_prefix(remote)?.strip_prefix('/'))
+            .unwrap_or(&self.name)
     }
 }
 
-/// A remote's branch's `name` without the remote's.
-fn short(name: &str) -> &str {
-    name.split_once('/').map_or(name, |(_, short)| short)
-}
-
-/// The branches of the work tree at `top`: its own, and its remotes' that it
-/// has none of the same name for, together, by name.
+/// The branches of the work tree at `top`: its own, then each remote's that
+/// it has none of the same name for, `origin`'s first, each by name.
 pub async fn branches(top: &Path) -> Result<Vec<Branch>, String> {
     let out = run(
         top,
@@ -489,25 +483,27 @@ fn parse_branches(out: &str) -> Vec<Branch> {
             local.push(Branch {
                 name: name.to_owned(),
                 current: head == "*",
-                remote: false,
+                remote: None,
             });
-        } else if !reference.ends_with("/HEAD") {
-            remote.push(name.to_owned());
+        } else if !reference.ends_with("/HEAD")
+            && let Some((from, _)) = name.split_once('/')
+        {
+            remote.push(Branch {
+                name: name.to_owned(),
+                current: false,
+                remote: Some(from.to_owned()),
+            });
         }
     }
-    remote.retain(|name| !local.iter().any(|branch| branch.name == short(name)));
-    // One of each name, `origin`'s if it has it.
+    remote.retain(|theirs| !local.iter().any(|ours| ours.name == theirs.short()));
     remote.sort_by(|a, b| {
-        (short(a).cmp(short(b)))
-            .then_with(|| (!a.starts_with("origin/")).cmp(&!b.starts_with("origin/")))
+        let origin = |branch: &Branch| branch.remote.as_deref() != Some("origin");
+        (origin(a).cmp(&origin(b)))
+            .then_with(|| a.remote.cmp(&b.remote))
+            .then_with(|| a.short().cmp(b.short()))
     });
-    remote.dedup_by(|a, b| short(a) == short(b));
-    local.extend(remote.into_iter().map(|name| Branch {
-        name,
-        current: false,
-        remote: true,
-    }));
-    local.sort_by(|a, b| a.short().cmp(b.short()));
+    local.sort_by(|a, b| a.name.cmp(&b.name));
+    local.extend(remote);
     local
 }
 
@@ -642,7 +638,7 @@ mod tests {
     }
 
     #[test]
-    fn branches_are_ours_and_remotes_we_lack_by_name() {
+    fn branches_are_ours_then_each_remotes_we_lack() {
         let out = [
             "  refs/heads/feature feature",
             "* refs/heads/main main",
@@ -653,20 +649,23 @@ mod tests {
             "  refs/remotes/fork/docs fork/docs",
         ]
         .join("\n");
-        let branch = |name: &str, current, remote| Branch {
+        let branch = |name: &str, current, remote: Option<&str>| Branch {
             name: name.to_owned(),
             current,
-            remote,
+            remote: remote.map(str::to_owned),
         };
+        let branches = parse_branches(&out);
         assert_eq!(
-            parse_branches(&out),
+            branches,
             vec![
-                branch("fork/docs", false, true),
-                branch("feature", false, false),
-                branch("origin/fix", false, true),
-                branch("main", true, false),
+                branch("feature", false, None),
+                branch("main", true, None),
+                branch("origin/fix", false, Some("origin")),
+                branch("fork/docs", false, Some("fork")),
+                branch("fork/fix", false, Some("fork")),
             ]
         );
+        assert_eq!(branches[2].short(), "fix");
     }
 
     #[test]

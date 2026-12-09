@@ -1059,11 +1059,30 @@ fn branch_popover(actions: &gio::SimpleActionGroup) -> (gtk::Popover, gtk::ListB
     (popover, list)
 }
 
-/// Lists `branches` in `list`, the work tree's own and its remotes'
-/// together, the one checked out marked, each remote's by its name without
-/// the remote's.
+/// Lists `branches` in `list`: the work tree's own, the one checked out
+/// marked, under a heading saying so, then each remote's, under its name,
+/// each by its name without the remote's.
 fn fill_branches(list: &gtk::ListBox, branches: &[Branch]) {
+    let mut group = None;
     for branch in branches {
+        let place = branch.remote.as_deref().unwrap_or("Local");
+        if group != Some(place) {
+            let heading = gtk::Label::builder()
+                .label(place)
+                .xalign(0.0)
+                .margin_top(if group.is_some() { 6 } else { 0 })
+                .ellipsize(pango::EllipsizeMode::End)
+                .css_classes(["heading", "dim-label"])
+                .build();
+            list.append(
+                &gtk::ListBoxRow::builder()
+                    .child(&heading)
+                    .activatable(false)
+                    .selectable(false)
+                    .build(),
+            );
+            group = Some(place);
+        }
         let check = gtk::Image::builder()
             .icon_name("object-select-symbolic")
             .opacity(if branch.current { 1.0 } else { 0.0 })
@@ -1082,7 +1101,7 @@ fn fill_branches(list: &gtk::ListBox, branches: &[Branch]) {
             .tooltip_text(&branch.name)
             .build();
         if !branch.current {
-            row.set_action_name(Some(if branch.remote {
+            row.set_action_name(Some(if branch.remote.is_some() {
                 "git.track"
             } else {
                 "git.switch"
