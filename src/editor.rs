@@ -90,9 +90,11 @@ mod imp {
         children: OnceCell<gio::ListModel>,
         /// Watches the file for changes made by other programs.
         pub(super) monitor: RefCell<Option<gio::FileMonitor>>,
-        /// Says that the file changed on disk while the buffer had unsaved
-        /// changes, offering to reload it.
+        /// Says that the file changed on disk, offering to reload it, or was
+        /// removed, offering to dismiss the banner.
         pub(super) banner: adw::Banner,
+        /// Whether the banner says that the file was removed.
+        pub(super) removed: Cell<bool>,
         /// Hides the cursor's position a moment after it last moved.
         position_timer: crate::ui::Timer,
     }
@@ -171,13 +173,16 @@ mod imp {
             // Ten proposals at once, scrolling past that.
             completion.set_page_size(10);
             self.set_up_menu();
-            self.banner.set_button_label(Some("_Reload"));
             self.banner.add_css_class("changed");
             self.banner.connect_button_clicked(glib::clone!(
                 #[weak]
                 obj,
-                move |_| {
-                    glib::spawn_future_local(async move { obj.reload().await });
+                move |banner| {
+                    if obj.imp().removed.get() {
+                        banner.set_revealed(false);
+                    } else {
+                        glib::spawn_future_local(async move { obj.reload().await });
+                    }
                 }
             ));
             let column = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -749,8 +754,8 @@ impl Editor {
     }
 
     /// Takes up the file's changing on disk, or going, unless in being
-    /// saved: offers to reload it, keeping the buffer's text, as unsaved,
-    /// until it is.
+    /// saved: keeps the buffer's text, as unsaved, offering to reload it if
+    /// it changed, or just to dismiss the banner if it went.
     async fn changed(&self) {
         let imp = self.imp();
         if imp.saving.get() {
@@ -768,23 +773,31 @@ impl Editor {
         if !self.file().equal(&file) {
             return;
         }
-        let what = match info {
+        let removed = match info {
             Ok(info) if info.etag() == *imp.etag.borrow() => return,
-            Ok(_) => "has changed",
-            Err(err) if err.matches(gio::IOErrorEnum::NotFound) => "has been removed on disk",
+            Ok(_) => false,
+            Err(err) if err.matches(gio::IOErrorEnum::NotFound) => true,
             Err(_) => return,
         };
         // The text no longer matches the file's, nor is the file's known.
         imp.on_disk.take();
         imp.buffer.set_modified(true);
+        let (what, button) = if removed {
+            ("has been removed on disk", "_Dismiss")
+        } else {
+            ("has changed", "_Reload")
+        };
+        imp.removed.set(removed);
         imp.banner
             .set_title(&format!("“{}” {what}", display_name(&self.file())));
+        imp.banner.set_button_label(Some(button));
         imp.banner.set_revealed(true);
     }
 
     /// Reads the file anew in place of the buffer's text, as one action to
     /// undo, keeping the cursor, and the view, where they were. A file that
-    /// is gone reads as empty, as one opened before it is made does.
+    /// is gone meanwhile reads as empty, as one opened before it is made
+    /// does.
     async fn reload(&self) {
         let imp = self.imp();
         let (text, etag) = match self.file().load_contents_future().await {
