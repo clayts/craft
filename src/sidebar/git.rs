@@ -575,8 +575,9 @@ impl Inner {
         self.git(if unstage { "Unstage" } else { "Stage" }, args, |_| {});
     }
 
-    /// Discards the changes to the file at `path` that are not staged, once
-    /// asked whether to: a file that git does not track goes to the trash.
+    /// Discards the changes to the file at `path`, once asked whether to,
+    /// unstaging them first if any are staged: a file that git then does not
+    /// track goes to the trash, and a renamed one comes back as it was.
     fn discard(self: &Rc<Self>, path: &str) {
         let (Some(top), Some(change), Some(window)) =
             (self.top.borrow().clone(), self.change(path), self.window())
@@ -584,10 +585,17 @@ impl Inner {
             return;
         };
         let file = gio::File::for_path(top.join(path));
-        let untracked = change.unstaged == '?';
+        let staged = change.staged != '.';
+        // Added, renamed or copied, a file is untracked once unstaged.
+        let untracked = change.unstaged == '?' || matches!(change.staged, 'A' | 'R' | 'C');
+        // The file renamed, back where it was, unless another is there now.
+        let restored =
+            (change.from.clone()).filter(|from| change.staged == 'R' && !top.join(from).exists());
         let name = display_name(&file);
         let body = if untracked {
             format!("“{name}” will be moved to the trash.")
+        } else if staged {
+            format!("Changes to “{name}”, staged or not, will be lost.")
         } else {
             format!("Changes to “{name}” that are not staged will be lost.")
         };
@@ -600,15 +608,40 @@ impl Inner {
             let Some(inner) = inner.upgrade() else {
                 return;
             };
-            if untracked {
-                let task = async move {
-                    (file.trash_future(glib::Priority::DEFAULT).await)
-                        .map_err(|err| err.message().to_owned())
-                };
-                inner.run("Discard", task, |_| {});
-            } else {
-                inner.git("Discard", ["restore", "--worktree", "--", &path], |_| {});
-            }
+            let task = async move {
+                if staged {
+                    let mut unstage: Vec<OsString> = vec![
+                        "reset".into(),
+                        "--quiet".into(),
+                        "--".into(),
+                        (&path).into(),
+                    ];
+                    unstage.extend(change.from.map(OsString::from));
+                    git::run(&top, unstage).await?;
+                }
+                if untracked {
+                    match file.trash_future(glib::Priority::DEFAULT).await {
+                        // Gone already, as one added then deleted is.
+                        Err(err) if !err.matches(gio::IOErrorEnum::NotFound) => {
+                            return Err(err.message().to_owned());
+                        }
+                        _ => {}
+                    }
+                } else {
+                    git::run(&top, ["restore", "--worktree", "--", &path]).await?;
+                }
+                if let Some(from) = restored {
+                    let restore: [OsString; 4] = [
+                        "restore".into(),
+                        "--worktree".into(),
+                        "--".into(),
+                        from.into(),
+                    ];
+                    git::run(&top, restore).await?;
+                }
+                Ok(())
+            };
+            inner.run("Discard", task, |_| {});
         });
     }
 
@@ -1258,8 +1291,8 @@ fn row_menu(
     let menu = gio::Menu::new();
     let path = change.path.to_string_lossy();
     let path = Some(path.as_ref());
-    // Only changes not staged are discarded; clicking the row shows them.
-    if *section == Section::Changes {
+    // Clicking the row shows the changes.
+    if *section != Section::Conflicts {
         menu.append_item(&item("Discard Changes…", "discard", path));
     }
     menu.append_item(&item("Open File", "open", path));
