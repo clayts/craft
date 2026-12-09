@@ -3,7 +3,6 @@
 
 pub mod edits;
 pub mod goto;
-pub mod notices;
 pub mod quick_open;
 pub mod recent;
 pub mod references;
@@ -16,23 +15,22 @@ use futures_util::future::{LocalBoxFuture, OptionFuture};
 use gtk::{gio, glib};
 use lsp_types::{Diagnostic, WorkspaceEdit};
 
-use self::notices::Notices;
 use crate::diff::{self, Diff};
 use crate::editor::Editor;
 use crate::lsp::{self, Encoding, Origin};
 use crate::sidebar::file_tree;
+use crate::sidebar::notices::Notices;
 use crate::sidebar::{self, Sidebar};
-use crate::ui::{display_name, location};
+use crate::ui::{details, display_name, location};
 use crate::viewer::Viewer;
 
 mod imp {
-    use std::cell::{OnceCell, RefCell};
+    use std::cell::{Cell, OnceCell, RefCell};
 
     use adw::prelude::*;
     use adw::subclass::prelude::*;
     use gtk::{gio, glib};
 
-    use super::notices::Notices;
     use super::{
         ACTIONS, CAPTURED, Listener, Tab, main_menu, recent, shortcuts, wrap_lines, wrap_mode,
     };
@@ -60,6 +58,8 @@ mod imp {
         pub(super) tabs: adw::TabView,
         pub(super) servers: lsp::Servers,
         pub(super) diagnostics: Diagnostics,
+        /// Whether any language server is running.
+        pub(super) running: Cell<bool>,
     }
 
     #[glib::object_subclass]
@@ -137,13 +137,18 @@ mod imp {
                 ));
             }
             obj.add_controller(captured);
-            let notices = Notices::new(&self.toasts);
             for error in crate::take_config_errors() {
-                notices.failed("config.json", &error);
+                obj.failed("config.json", &error);
             }
+            let notices = self.diagnostics.notices();
+            notices.rows().connect_items_changed(glib::clone!(
+                #[weak]
+                obj,
+                move |_, _, _, _| obj.update_diagnostics()
+            ));
             self.servers.listen(Listener {
                 window: obj.downgrade(),
-                notices,
+                notices: notices.clone(),
             });
             // Files may have changed elsewhere, such as in a terminal, while
             // the window was not active.
@@ -1013,16 +1018,46 @@ impl Window {
         encoding: Encoding,
     ) {
         let imp = self.imp();
-        if !imp.diagnostics.update(server, file, diagnostics, encoding) {
-            return;
+        if imp.diagnostics.update(server, file, diagnostics, encoding) {
+            self.update_diagnostics();
         }
-        self.sidebar().set_errors(imp.diagnostics.errors());
     }
 
-    /// Shows that `what` failed, with `error`, and Details for more than a
-    /// toast shows.
+    /// Shows whether any language server is running, as that changes.
+    fn set_running(&self, any: bool) {
+        self.imp().running.set(any);
+        self.update_diagnostics();
+    }
+
+    /// Shows how many errors are found on the Diagnostics toggle, and the
+    /// toggle only while a server runs or its page lists what servers say of
+    /// themselves.
+    fn update_diagnostics(&self) {
+        let imp = self.imp();
+        let sidebar = self.sidebar();
+        sidebar.set_errors(imp.diagnostics.errors());
+        sidebar.set_diagnosable(imp.running.get() || !imp.diagnostics.notices().is_empty());
+    }
+
+    /// Shows in a toast that `what` failed: the first line of `error`, with
+    /// Details for all of it if more than that.
     pub fn failed(&self, what: &str, error: &str) {
-        notices::failed(&self.imp().toasts, what, error);
+        let first = error.lines().next().unwrap_or_default();
+        let toast = adw::Toast::builder()
+            .title(format!("{what}: {first}"))
+            .use_markup(false)
+            .priority(adw::ToastPriority::High)
+            .build();
+        if first.len() < error.len() || first.chars().count() > ERROR_CHARS {
+            toast.set_button_label(Some("Details"));
+            let (window, what, error) = (self.downgrade(), what.to_owned(), error.to_owned());
+            toast.connect_button_clicked(move |_| {
+                if let Some(window) = window.upgrade() {
+                    details(&window, &what, &error);
+                }
+            });
+        }
+        self.imp().toasts.add_toast(toast);
     }
 
     pub fn toast(&self, message: &str) {
@@ -1035,8 +1070,8 @@ impl Window {
     }
 }
 
-/// What a window does with what its servers say: failures and progress go
-/// to toasts, diagnostics to the sidebar, and edits are made.
+/// What a window does with what its servers say: failures, progress and
+/// diagnostics go to the sidebar, and edits are made.
 struct Listener {
     window: glib::WeakRef<Window>,
     notices: Notices,
@@ -1047,9 +1082,13 @@ impl lsp::Listener for Listener {
         self.notices.failed(server, error);
     }
 
+    fn recovered(&self, server: Option<&str>) {
+        self.notices.forget(server);
+    }
+
     fn running(&self, any: bool) {
         if let Some(window) = self.window.upgrade() {
-            window.sidebar().set_diagnosable(any);
+            window.set_running(any);
         }
     }
 
@@ -1080,6 +1119,9 @@ impl lsp::Listener for Listener {
         }
     }
 }
+
+/// How many characters of an error fit in a toast's one-line title.
+const ERROR_CHARS: usize = 50;
 
 /// Terminals, by preference, each with the arguments to open in the folder
 /// `{}` where starting it there is not enough: first `xdg-terminal-exec`,

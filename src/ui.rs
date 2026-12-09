@@ -179,6 +179,29 @@ pub async fn confirm(
     dialog.choose_future(Some(widget)).await == "confirm"
 }
 
+/// Shows all of `text`, a failure of `what`, such as a server, in a dialog
+/// over `parent`, to read or copy.
+pub fn details(parent: &impl IsA<gtk::Widget>, what: &str, text: &str) {
+    let label = gtk::Label::builder()
+        .label(text)
+        .wrap(true)
+        .wrap_mode(gtk::pango::WrapMode::WordChar)
+        .selectable(true)
+        .xalign(0.0)
+        .build();
+    let dialog = adw::AlertDialog::builder()
+        .heading(what)
+        .extra_child(&label)
+        .build();
+    dialog.add_responses(&[("copy", "_Copy"), ("close", "_Close")]);
+    dialog.set_default_response(Some("close"));
+    let text = text.to_owned();
+    dialog.connect_response(Some("copy"), move |dialog, _| {
+        dialog.clipboard().set_text(&text);
+    });
+    dialog.present(Some(parent));
+}
+
 /// `file`'s path, with the home folder as `~`, or else its URI.
 pub fn location(file: &gio::File) -> String {
     let path = file.parse_name().to_string();
