@@ -240,99 +240,201 @@ async fn spawn<S: AsRef<OsStr>>(
     Ok((status, out, err))
 }
 
+/// What git says of how a file has changed: from HEAD to the index, and
+/// from the index to the work tree, each as a unified diff with the whole
+/// file as context, unless the file is in conflict, when the second is the
+/// combined diff of its versions, as `git diff` gives it.
+#[derive(Debug, Default, PartialEq)]
+pub struct FileDiffs {
+    pub staged: Vec<u8>,
+    pub unstaged: Vec<u8>,
+    /// The file's mode in the index, if the index has it, not in conflict.
+    pub index_mode: Option<String>,
+    pub conflicted: bool,
+    pub in_worktree: bool,
+}
+
 /// How the file at `path`, from the top of the work tree at `top`, has
-/// changed, as a unified diff: what is `staged`, from the path it had,
-/// `from`, if renamed, or else what is not, the whole file if `untracked`.
-pub async fn diff(
-    top: &Path,
-    path: &Path,
-    from: Option<&Path>,
-    staged: bool,
-    untracked: bool,
-) -> Result<String, String> {
-    // With the prefixes `git apply` expects, whatever git is configured to
-    // print, so that its hunks can be staged.
-    let mut args: Vec<&OsStr> = [
+/// changed, from the path it had, `from`, if renamed in the index. Its
+/// lines are as git keeps them, with no filter or conversion of text.
+pub async fn file_diffs(top: &Path, path: &Path, from: Option<&Path>) -> Result<FileDiffs, String> {
+    let listed = run(
+        top,
+        [
+            os("--literal-pathspecs"),
+            os("ls-files"),
+            os("--stage"),
+            os("-z"),
+            os("--"),
+            path.as_os_str(),
+        ],
+    )
+    .await?;
+    // Each entry is its mode, object and stage, then a tab and its path.
+    let entries: Vec<&[u8]> = (listed.split(|&byte| byte == 0))
+        .filter(|entry| !entry.is_empty())
+        .collect();
+    let field = |entry: &[u8], at: usize| {
+        let fields = entry
+            .split(|&byte| byte == b'\t')
+            .next()
+            .unwrap_or_default();
+        let field = fields
+            .split(|&byte| byte == b' ')
+            .nth(at)
+            .unwrap_or_default();
+        String::from_utf8_lossy(field).into_owned()
+    };
+    let conflicted = entries.iter().any(|entry| field(entry, 2) != "0");
+    let mut diffs = FileDiffs {
+        index_mode: entries
+            .first()
+            .map(|entry| field(entry, 0))
+            .filter(|_| !conflicted),
+        conflicted,
+        in_worktree: top.join(path).symlink_metadata().is_ok(),
+        ..FileDiffs::default()
+    };
+    let path = path.as_os_str();
+    if conflicted {
+        diffs.unstaged = diff(top, false, &[os("--"), path]).await?;
+        return Ok(diffs);
+    }
+    let mut staged = vec![os("--cached"), os("--find-renames"), os("--"), path];
+    staged.extend(from.map(Path::as_os_str));
+    diffs.staged = diff(top, true, &staged).await?;
+    if diffs.index_mode.is_some() {
+        diffs.unstaged = diff(top, true, &[os("--"), path]).await?;
+    } else if diffs.in_worktree {
+        let untracked = [os("--no-index"), os("--"), os("/dev/null"), path];
+        diffs.unstaged = diff(top, true, &untracked).await?;
+    }
+    Ok(diffs)
+}
+
+/// What `git diff` with `args` says in the work tree at `top`, with the
+/// whole file as context if `whole`, its text as git keeps it.
+async fn diff(top: &Path, whole: bool, args: &[&OsStr]) -> Result<Vec<u8>, String> {
+    let mut all = [
+        "--literal-pathspecs",
         "diff",
         "--no-color",
         "--no-ext-diff",
-        "--find-renames",
-        "--src-prefix=a/",
-        "--dst-prefix=b/",
+        "--no-textconv",
     ]
-    .map(OsStr::new)
+    .map(os)
     .to_vec();
-    if untracked {
-        args.extend(["--no-index", "--", "/dev/null"].map(OsStr::new));
-        args.push(path.as_os_str());
-    } else {
-        if staged {
-            args.push(OsStr::new("--cached"));
-        }
-        args.extend([OsStr::new("--"), path.as_os_str()]);
-        args.extend(from.map(Path::as_os_str));
+    if whole {
+        all.push(os("--unified=2147483647"));
     }
-    let (status, out, err) = spawn(top, args, None).await?;
+    all.extend(args);
+    let untracked = args.contains(&os("--no-index"));
+    let (status, out, err) = spawn(top, all, None).await?;
     // Comparing files outside the index, git exits with 1 if they differ.
     if status == Some(0) || (untracked && status == Some(1)) {
-        Ok(String::from_utf8_lossy(&out).into_owned())
+        Ok(out)
     } else {
         Err(failure(&err, &out))
     }
 }
 
-/// For each hunk of `diff`, as [`diff`] gives it, in order, a patch making
-/// the change that hunk alone makes, for [`apply`], or `None` for a hunk that
-/// cannot be applied alone: one of a file renamed or copied, as the patch
-/// would rename or copy it too, or of a file in conflict, whose diff is
-/// combined. A change of mode is left out of the patch, to stay as it is.
-pub fn hunk_patches(diff: &str) -> Vec<Option<String>> {
-    let mut patches: Vec<Option<String>> = Vec::new();
-    // The file's header, whether its hunks apply alone, and whether a hunk
-    // has begun, whose lines then go on its patch.
-    let mut header = String::new();
-    let mut alone = false;
-    let mut in_hunk = false;
-    for line in diff.split_inclusive('\n') {
-        if line.starts_with("diff ") {
-            header.clear();
-            alone = line.starts_with("diff --git ");
-            in_hunk = false;
-        } else if line.starts_with("@@") {
-            alone &= !line.starts_with("@@@");
-            patches.push(alone.then(|| header.clone()));
-            in_hunk = true;
-        }
-        if in_hunk {
-            if let Some(Some(patch)) = patches.last_mut() {
-                patch.push_str(line);
-            }
-        } else if line.starts_with("rename ") || line.starts_with("copy ") {
-            alone = false;
-        } else if !line.starts_with("old mode ") && !line.starts_with("new mode ") {
-            header.push_str(line);
-        }
-    }
-    patches
+fn os(text: &str) -> &OsStr {
+    OsStr::new(text)
 }
 
-/// Applies `patch`, of the work tree at `top`, to the index if `cached`, or
-/// else to the work tree, undoing it instead if `reverse`.
-pub async fn apply(top: &Path, patch: &str, cached: bool, reverse: bool) -> Result<(), String> {
-    let mut args = vec!["apply", "--whitespace=nowarn"];
-    if cached {
-        args.push("--cached");
-    }
-    if reverse {
-        args.push("--reverse");
-    }
-    args.push("-");
-    let (status, out, err) = spawn(top, args, Some(patch.as_bytes())).await?;
+/// Stores `content` in the work tree's object database, as it is. Returns
+/// its object name.
+async fn store(top: &Path, content: &[u8]) -> Result<String, String> {
+    let (status, out, err) = spawn(
+        top,
+        ["hash-object", "-w", "--no-filters", "--stdin"],
+        Some(content),
+    )
+    .await?;
     if status == Some(0) {
-        Ok(())
+        Ok(String::from_utf8_lossy(&out).trim().to_owned())
     } else {
         Err(failure(&err, &out))
     }
+}
+
+/// Makes the index have `content` as the file at `path`, of `mode`, or not
+/// have the file, if `None`.
+pub async fn set_index(
+    top: &Path,
+    path: &Path,
+    content: Option<&[u8]>,
+    mode: &str,
+) -> Result<(), String> {
+    let Some(content) = content else {
+        run(
+            top,
+            [
+                os("update-index"),
+                os("--force-remove"),
+                os("--"),
+                path.as_os_str(),
+            ],
+        )
+        .await?;
+        return Ok(());
+    };
+    let object = store(top, content).await?;
+    run(
+        top,
+        [
+            os("update-index"),
+            os("--add"),
+            os("--cacheinfo"),
+            os(mode),
+            os(&object),
+            path.as_os_str(),
+        ],
+    )
+    .await?;
+    Ok(())
+}
+
+/// Writes `content`, as git keeps it, to the file at `path` in the work
+/// tree, as git would check it out, of `mode` if new, or moves the file to
+/// the trash, if `None`.
+pub async fn set_worktree(
+    top: &Path,
+    path: &Path,
+    content: Option<&[u8]>,
+    mode: &str,
+) -> Result<(), String> {
+    let file = top.join(path);
+    let Some(content) = content else {
+        return match gio::File::for_path(&file)
+            .trash_future(glib::Priority::DEFAULT)
+            .await
+        {
+            Err(err) if !err.matches(gio::IOErrorEnum::NotFound) => Err(err.message().to_owned()),
+            _ => Ok(()),
+        };
+    };
+    let object = store(top, content).await?;
+    let mut filtered = OsString::from("--path=");
+    filtered.push(path);
+    let content = run(
+        top,
+        [
+            os("cat-file"),
+            os("--filters"),
+            filtered.as_os_str(),
+            os(&object),
+        ],
+    )
+    .await?;
+    let new = file.symlink_metadata().is_err();
+    std::fs::write(&file, content).map_err(|err| err.to_string())?;
+    if new && mode == "100755" {
+        use std::os::unix::fs::PermissionsExt;
+        (std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)))
+            .map_err(|err| err.to_string())?;
+    }
+    Ok(())
 }
 
 /// What git says went wrong, in `err`, or failing that `out`, as `git
@@ -677,8 +779,8 @@ mod tests {
     use gtk::glib;
 
     use super::{
-        Branch, Change, Status, apply, check_ignore, delete_branch, diff, failure, files,
-        hunk_patches, merge_message, parse_branches, parse_status, status,
+        Branch, Change, Status, check_ignore, delete_branch, failure, files, merge_message,
+        parse_branches, parse_status, status,
     };
 
     /// What git says it ignores of `paths`, all in `folder`.
@@ -949,106 +1051,6 @@ mod tests {
             theirs,
             "refs/heads/ahead\nrefs/heads/main\nrefs/heads/pushed\n"
         );
-    }
-
-    #[test]
-    fn hunks_are_patches_of_their_own() {
-        let diff = "diff --git a/f b/f\nold mode 100644\nnew mode 100755\nindex 1..2\n\
-                    --- a/f\n+++ b/f\n@@ -1 +1 @@\n-a\n+b\n@@ -9 +9 @@ g\n-c\n+d\n\
-                    \\ No newline at end of file\n";
-        let header = "diff --git a/f b/f\nindex 1..2\n--- a/f\n+++ b/f\n";
-        assert_eq!(
-            hunk_patches(diff),
-            [
-                Some(format!("{header}@@ -1 +1 @@\n-a\n+b\n")),
-                Some(format!(
-                    "{header}@@ -9 +9 @@ g\n-c\n+d\n\\ No newline at end of file\n"
-                )),
-            ]
-        );
-        let renamed = "diff --git a/f b/g\nsimilarity index 90%\nrename from f\n\
-                       rename to g\n--- a/f\n+++ b/g\n@@ -1 +1 @@\n-a\n+b\n";
-        let combined = "diff --cc f\nindex 1,2..3\n--- a/f\n+++ b/f\n\
-                        @@@ -1,1 -1,1 +1,1 @@@\n- a\n -b\n++c\n";
-        assert_eq!(hunk_patches(renamed), [None]);
-        assert_eq!(hunk_patches(combined), [None]);
-        assert_eq!(hunk_patches(""), [] as [Option<String>; 0]);
-    }
-
-    #[test]
-    fn hunks_stage_unstage_and_discard_alone() {
-        let top = std::env::temp_dir().join(format!("craft-hunks-{}", std::process::id()));
-        fs::create_dir_all(&top).unwrap();
-        let git = |args: &[&str]| {
-            let out = Command::new("git")
-                .args(args)
-                .current_dir(&top)
-                .output()
-                .unwrap();
-            assert!(
-                out.status.success(),
-                "{}",
-                String::from_utf8_lossy(&out.stderr)
-            );
-            String::from_utf8_lossy(&out.stdout).into_owned()
-        };
-        let lines = |changed: &[usize]| -> String {
-            (0..20)
-                .map(|line| {
-                    if changed.contains(&line) {
-                        format!("changed {line}\n")
-                    } else {
-                        format!("line {line}\n")
-                    }
-                })
-                .collect()
-        };
-        git(&["init", "-q", "-b", "main"]);
-        // Prefixes that `git apply` would not expect, unless overridden.
-        git(&["config", "diff.noprefix", "true"]);
-        git(&["config", "user.name", "Craft"]);
-        git(&["config", "user.email", "craft@example.com"]);
-        fs::write(top.join("f"), lines(&[])).unwrap();
-        git(&["add", "f"]);
-        git(&["commit", "-q", "-m", "first"]);
-        // Far enough apart to be hunks of their own.
-        fs::write(top.join("f"), lines(&[1, 18])).unwrap();
-        let path = Path::new("f");
-        let context = glib::MainContext::new();
-        let hunks = |staged| {
-            hunk_patches(
-                &context
-                    .block_on(diff(&top, path, None, staged, false))
-                    .unwrap(),
-            )
-        };
-        let apply = |hunk: &Option<String>, cached, reverse| {
-            context.block_on(apply(&top, hunk.as_deref().unwrap(), cached, reverse))
-        };
-
-        let unstaged = hunks(false);
-        assert_eq!(unstaged.len(), 2);
-        // Staging the second hunk stages it alone.
-        assert_eq!(apply(&unstaged[1], true, false), Ok(()));
-        let staged = git(&["show", ":f"]);
-        let (left, staged_after) = (hunks(false), hunks(true));
-        // Unstaging it puts it back.
-        assert_eq!(apply(&staged_after[0], true, true), Ok(()));
-        let unstaged_again = git(&["show", ":f"]);
-        // Discarding the first leaves the second.
-        assert_eq!(apply(&unstaged[0], false, true), Ok(()));
-        let discarded = fs::read_to_string(top.join("f")).unwrap();
-        // A hunk no longer there cannot be applied.
-        let stale = apply(&unstaged[0], false, true);
-        fs::remove_dir_all(&top).unwrap();
-
-        assert_eq!(staged, lines(&[18]));
-        assert_eq!(left.len(), 1);
-        assert!(left[0].as_deref().unwrap().contains("+changed 1\n"));
-        assert_eq!(staged_after.len(), 1);
-        assert_eq!(unstaged_again, lines(&[]));
-        assert_eq!(discarded, lines(&[18]));
-        assert!(stale.is_err());
     }
 
     #[test]

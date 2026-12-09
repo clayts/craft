@@ -1,71 +1,32 @@
-//! A tab showing how a file has changed, as git says: what is staged, or
-//! what is not, as the hunks of a unified diff, the lines added and removed
-//! each on a colour of its own, and on each hunk, buttons to stage or
-//! discard it, or to unstage it.
+//! A tab showing how a file has changed, as git says: from HEAD to the
+//! work tree, in hunks, the lines added and removed each on a colour of
+//! its own, with a gutter of boxes to tick, to stage a hunk, or a line, or
+//! untick, to unstage it, and buttons to discard it.
 
-use std::path::PathBuf;
-use std::rc::Rc;
+mod gutter;
+mod model;
+mod view;
+
+use std::path::{Path, PathBuf};
 
 use adw::prelude::*;
 use adw::subclass::prelude::*;
 use gtk::{gdk, gio, glib};
 use sourceview::prelude::*;
 
+use self::gutter::{Control, Kind};
+use self::model::{Action, Check, Content, Row, Shown, Writes};
 use crate::git;
 use crate::ui::{confirm, display_name};
 use crate::window::Window;
 
-/// Which of a file's changes a diff shows, in which work tree.
+/// Which work tree a diff is in, and where its file was before.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Target {
     /// The top of the work tree.
     pub top: PathBuf,
-    /// The path the file had, from the top, if it was renamed.
+    /// The path the file had, from the top, if renamed in the index.
     pub from: Option<PathBuf>,
-    /// Whether it shows what is staged, rather than what is not.
-    pub staged: bool,
-    /// Whether git does not track the file, all of which is then new.
-    pub untracked: bool,
-}
-
-/// What a hunk's button does with it.
-#[derive(Clone, Copy, PartialEq)]
-enum Action {
-    Stage,
-    Unstage,
-    Discard,
-}
-
-impl Action {
-    /// What the actions are for the hunks of the changes that `target`
-    /// picks: none for a file git does not track, which is staged whole.
-    fn of(target: &Target) -> &'static [Self] {
-        if target.untracked {
-            &[]
-        } else if target.staged {
-            &[Self::Unstage]
-        } else {
-            &[Self::Stage, Self::Discard]
-        }
-    }
-
-    fn label(self) -> &'static str {
-        match self {
-            Self::Stage => "Stage",
-            Self::Unstage => "Unstage",
-            Self::Discard => "Discard",
-        }
-    }
-
-    /// Whether it applies the hunk to the index, rather than the work tree.
-    fn cached(self) -> bool {
-        self != Self::Discard
-    }
-
-    /// Whether it undoes the hunk, rather than making its change.
-    fn reverse(self) -> bool {
-        self != Self::Stage
-    }
 }
 
 mod imp {
@@ -77,6 +38,9 @@ mod imp {
     use gtk::{gio, glib};
 
     use super::Target;
+    use super::gutter::Control;
+    use super::model::Shown;
+    use super::view::View;
     use crate::ui::{Latest, display_name};
 
     #[derive(Default, glib::Properties)]
@@ -85,20 +49,24 @@ mod imp {
         /// The file whose changes it shows.
         #[property(get = Self::file, set = Self::set_file, type = gio::File)]
         file: RefCell<Option<gio::File>>,
-        /// The file's name, and which changes it shows.
+        /// The file's name, and that it shows its changes.
         #[property(get = Self::title, type = String)]
         title: PhantomData<String>,
         pub(super) target: RefCell<Target>,
         /// The changes, or that there are none.
         pub(super) stack: gtk::Stack,
         pub(super) none: adw::StatusPage,
-        pub(super) view: sourceview::View,
+        pub(super) view: View,
         pub(super) buffer: sourceview::Buffer,
         pub(super) loading: Latest,
-        /// Whether git is applying a hunk, which another then waits for.
-        pub(super) applying: Cell<bool>,
-        /// The buttons on the hunks shown.
-        pub(super) buttons: RefCell<Vec<gtk::Box>>,
+        /// What it shows, and the changes, if they can be staged by line.
+        pub(super) shown: RefCell<Option<Shown>>,
+        /// The line the pointer is over, and where it is across the view.
+        pub(super) pointer: Cell<Option<(i32, f32)>>,
+        /// The gutter's boxes and buttons.
+        pub(super) controls: RefCell<Vec<Control>>,
+        /// Whether git is writing changes, which others then wait for.
+        pub(super) writing: Cell<bool>,
     }
 
     #[glib::object_subclass]
@@ -135,12 +103,7 @@ mod imp {
 
         fn title(&self) -> String {
             let name = self.file.borrow().as_ref().map(display_name);
-            let kind = if self.target.borrow().staged {
-                "Staged"
-            } else {
-                "Changes"
-            };
-            format!("{} ({kind})", name.unwrap_or_default())
+            format!("{} (Changes)", name.unwrap_or_default())
         }
     }
 }
@@ -151,8 +114,26 @@ glib::wrapper! {
         @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
 }
 
+/// The colours of the lines added and removed, and of hunks' headers: of
+/// their text, in the light style and the dark, and behind them, if any.
+const COLORS: [(&str, &str, &str, Option<&str>); 3] = [
+    (
+        "added",
+        "#26a269",
+        "#8ff0a4",
+        Some("rgba(46, 194, 126, 0.16)"),
+    ),
+    (
+        "removed",
+        "#c01c28",
+        "#ff7b63",
+        Some("rgba(224, 27, 36, 0.14)"),
+    ),
+    ("hunk", "#77767b", "#9a9996", None),
+];
+
 impl Diff {
-    /// A tab showing the changes to `file` that `target` picks.
+    /// A tab showing the changes to `file` in `target`'s work tree.
     pub fn new(file: &gio::File, target: Target) -> Self {
         let diff: Self = glib::Object::new();
         diff.imp().target.replace(target);
@@ -160,48 +141,75 @@ impl Diff {
         diff
     }
 
-    /// Shows the changes to `file` that `target` picks, in place of those it
-    /// showed.
+    /// Shows the changes to `file` in `target`'s work tree, in place of
+    /// those it showed.
     pub fn retarget(&self, file: &gio::File, target: Target) {
         self.imp().target.replace(target);
         self.set_file(file);
     }
 
-    /// Whether it shows `file`'s changes, those that are `staged`, or not.
-    pub fn shows(&self, file: &gio::File, staged: bool) -> bool {
-        self.file().equal(file) && self.imp().target.borrow().staged == staged
+    /// Whether it shows `file`'s changes.
+    pub fn shows(&self, file: &gio::File) -> bool {
+        self.file().equal(file)
     }
 
     fn build(&self) {
         let imp = self.imp();
         let buffer = &imp.buffer;
-        buffer.set_language(
-            sourceview::LanguageManager::default()
-                .language("diff")
-                .as_ref(),
-        );
         adw::StyleManager::default()
             .bind_property("dark", buffer, "style-scheme")
             .transform_to(|_, dark| crate::scheme::for_style(dark))
             .sync_create()
             .build();
-        for (name, color) in [
-            ("added", "rgba(46, 194, 126, 0.16)"),
-            ("removed", "rgba(224, 27, 36, 0.14)"),
-            ("hunk", "rgba(128, 128, 128, 0.12)"),
-        ] {
-            let color = gdk::RGBA::parse(color).expect("the colours parse");
-            buffer.create_tag(Some(name), &[("paragraph-background-rgba", &color)]);
+        for (name, _, _, background) in COLORS {
+            let tag = gtk::TextTag::new(Some(name));
+            if let Some(background) = background {
+                let background = gdk::RGBA::parse(background).expect("the colours parse");
+                tag.set_paragraph_background_rgba(Some(&background));
+            }
+            if name == "hunk" {
+                // Apart from the hunk before.
+                tag.set_pixels_above_lines(6);
+            }
+            buffer.tag_table().add(&tag);
         }
+        let style = adw::StyleManager::default();
+        style.connect_dark_notify(glib::clone!(
+            #[weak]
+            buffer,
+            move |style| color_tags(&buffer, style.is_dark())
+        ));
+        color_tags(buffer, style.is_dark());
+
         let view = &imp.view;
         view.set_buffer(Some(buffer));
         view.set_monospace(true);
         view.set_editable(false);
         view.set_top_margin(6);
         view.set_bottom_margin(6);
-        // As far in as an editor's text.
-        view.set_left_margin(12);
+        view.set_left_margin(6);
         view.set_right_margin(6);
+        let gutter = ViewExt::gutter(view, gtk::TextWindowType::Left);
+        for (position, kind) in (0..).zip([Kind::Check, Kind::Discard]) {
+            let control = Control::new(self, kind);
+            gutter.insert(&control, position);
+            imp.controls.borrow_mut().push(control);
+        }
+        // The pointer's line, for its controls to show.
+        let motion = gtk::EventControllerMotion::new();
+        let point = glib::clone!(
+            #[weak(rename_to = diff)]
+            self,
+            move |_: &gtk::EventControllerMotion, x: f64, y: f64| diff.point(Some((x, y)))
+        );
+        motion.connect_enter(point.clone());
+        motion.connect_motion(point);
+        motion.connect_leave(glib::clone!(
+            #[weak(rename_to = diff)]
+            self,
+            move |_| diff.point(None)
+        ));
+        view.add_controller(motion);
 
         imp.none.set_title("No Changes");
         imp.none.set_icon_name(Some("object-select-symbolic"));
@@ -216,86 +224,85 @@ impl Diff {
         self.connect_map(Self::reload);
     }
 
+    /// The file's path from the top of its work tree, and the tree's top.
+    fn path(&self) -> Option<(PathBuf, PathBuf)> {
+        let top = self.imp().target.borrow().top.clone();
+        let path = (gio::File::for_path(&top))
+            .relative_path(&self.file())
+            .filter(|_| !top.as_os_str().is_empty())?;
+        Some((top, path))
+    }
+
     /// Asks git again for the changes, if it shows, as it is asked whenever
     /// it comes to.
     pub fn reload(&self) {
         if !self.is_mapped() {
             return;
         }
-        let imp = self.imp();
-        let target = imp.target.borrow().clone();
-        let file = self.file();
-        let Some(path) = (gio::File::for_path(&target.top))
-            .relative_path(&file)
-            .filter(|_| !target.top.as_os_str().is_empty())
-        else {
+        let Some((top, path)) = self.path() else {
             return;
         };
+        let from = self.imp().target.borrow().from.clone();
         let diff = self.downgrade();
-        imp.loading.run(async move {
-            let result = git::diff(
-                &target.top,
-                &path,
-                target.from.as_deref(),
-                target.staged,
-                target.untracked,
-            )
-            .await;
+        self.imp().loading.run(async move {
+            let result = git::file_diffs(&top, &path, from.as_deref()).await;
             if let Some(diff) = diff.upgrade() {
-                diff.show(result);
+                diff.show(result.map(Shown::of));
             }
         });
     }
 
-    /// Shows the diff that git gave, or that it failed.
-    fn show(&self, result: Result<String, String>) {
+    /// Shows the changes that git gave, or that it failed.
+    fn show(&self, result: Result<Shown, String>) {
         let imp = self.imp();
-        let (text, patches) = match result {
-            Ok(diff) => (hunks(&diff), git::hunk_patches(&diff)),
+        let shown = match result {
+            Ok(shown) => shown,
             Err(err) => {
                 imp.none.set_title("Could Not Show Changes");
                 imp.none.set_description(Some(&err));
                 imp.stack.set_visible_child_name("none");
+                imp.shown.take();
                 return;
             }
         };
-        if text.is_empty() {
+        if shown.text.is_empty() {
             imp.none.set_title("No Changes");
             imp.none.set_description(None);
             imp.stack.set_visible_child_name("none");
+            imp.shown.take();
             return;
         }
         // Where it was scrolled to, kept as it is shown anew.
         let scrolled = imp.view.vadjustment().map(|adjustment| adjustment.value());
         let buffer = &imp.buffer;
-        // Taken out before the text they are anchored in, as GTK takes one
-        // out mid-edit otherwise, and crashes if the pointer is over it.
-        for buttons in imp.buttons.take() {
-            imp.view.remove(&buttons);
+        if buffer.text(&buffer.start_iter(), &buffer.end_iter(), true) != shown.text {
+            buffer.set_text(&shown.text);
         }
-        buffer.set_text(&text);
-        let actions = Action::of(&imp.target.borrow());
-        let mut patches = patches.into_iter();
-        for (line, tag) in (0..).zip(tags(&text)) {
-            let Some(tag) = tag else {
-                continue;
+        buffer.remove_all_tags(&buffer.start_iter(), &buffer.end_iter());
+        for (line, row) in (0..).zip(&shown.rows) {
+            let tag = match (*row, &shown.model) {
+                (Row::Header(_), _) => Some("hunk"),
+                (Row::Line(at), Some(model)) => {
+                    let line = &model.lines[at];
+                    line.changed()
+                        .then_some(if line.head { "removed" } else { "added" })
+                }
+                (Row::Line(_), None) => None,
+                (Row::Other(tag), _) => tag,
             };
-            // Each hunk's header, in the order of the patches.
-            if !actions.is_empty()
-                && tag == "hunk"
-                && let Some(patch) = patches.next().flatten()
-            {
-                self.add_buttons(line, &Rc::from(patch), actions);
-            }
-            let (Some(start), Some(mut end)) =
-                (buffer.iter_at_line(line), buffer.iter_at_line(line))
+            let (Some(tag), Some(start), Some(mut end)) =
+                (tag, buffer.iter_at_line(line), buffer.iter_at_line(line))
             else {
                 continue;
             };
             end.forward_line();
             buffer.apply_tag_by_name(tag, &start, &end);
         }
-        buffer.place_cursor(&buffer.start_iter());
+        for control in imp.controls.borrow().iter() {
+            control.set_visible(shown.model.is_some());
+            control.queue_draw();
+        }
+        imp.shown.replace(Some(shown));
         imp.stack.set_visible_child_name("diff");
         if let (Some(value), Some(adjustment)) = (scrolled, imp.view.vadjustment()) {
             // Once laid out, for the height it scrolls through.
@@ -303,80 +310,158 @@ impl Diff {
         }
     }
 
-    /// Puts a button for each of `actions` at the end of `line`, a hunk's
-    /// header, to do with the hunk, as `patch`.
-    fn add_buttons(&self, line: i32, patch: &Rc<str>, actions: &[Action]) {
+    /// Notes where the pointer is over the view, if it is, redrawing the
+    /// gutter as its line, or where it is across, changes.
+    #[expect(clippy::cast_possible_truncation, reason = "pixels fit")]
+    fn point(&self, at: Option<(f64, f64)>) {
         let imp = self.imp();
-        let Some(mut end) = imp.buffer.iter_at_line(line) else {
-            return;
-        };
-        end.forward_to_line_end();
-        let anchor = imp.buffer.create_child_anchor(&mut end);
-        let buttons = gtk::Box::builder()
-            .spacing(6)
-            .margin_start(12)
-            .valign(gtk::Align::Center)
-            .sensitive(!imp.applying.get())
-            .build();
-        for &action in actions {
-            let button = gtk::Button::builder()
-                .label(action.label())
-                .css_classes(["hunk-action"])
-                .build();
-            if action == Action::Discard {
-                button.add_css_class("destructive-action");
+        let view = &imp.view;
+        let pointer = at.map(|(x, y)| {
+            let (_, y) = view.window_to_buffer_coords(gtk::TextWindowType::Widget, 0, y as i32);
+            (view.line_at_y(y).0.line(), x as f32)
+        });
+        if imp.pointer.replace(pointer) != pointer {
+            for control in imp.controls.borrow().iter() {
+                control.queue_draw();
             }
-            let diff = self.downgrade();
-            let patch = Rc::clone(patch);
-            button.connect_clicked(move |_| {
-                if let Some(diff) = diff.upgrade() {
-                    diff.apply(action, Rc::clone(&patch));
-                }
-            });
-            buttons.append(&button);
         }
-        imp.view.add_child_at_anchor(&buttons, &anchor);
-        imp.buttons.borrow_mut().push(buttons);
     }
 
-    /// Does `action` with a hunk, as `patch`, once asked whether to if it
-    /// discards it, then asks git again what has changed.
-    fn apply(&self, action: Action, patch: Rc<str>) {
+    /// Whether the pointer is over `widget`, of the gutter, by `line`.
+    fn is_pointer_over(&self, widget: &impl IsA<gtk::Widget>, line: i32) -> bool {
+        let Some((_, x)) = self.imp().pointer.get().filter(|&(at, _)| at == line) else {
+            return false;
+        };
+        let view = &self.imp().view;
+        (widget.compute_bounds(view))
+            .is_some_and(|bounds| x >= bounds.x() && x < bounds.x() + bounds.width())
+    }
+
+    /// Whether the box by `line` is ticked, if it shows: by a hunk's
+    /// header, or a changed line the pointer is over.
+    fn control(&self, line: i32) -> Option<Check> {
+        let imp = self.imp();
+        let shown = imp.shown.borrow();
+        let shown = shown.as_ref()?;
+        let row = *shown.rows.get(usize::try_from(line).ok()?)?;
+        let pointed = imp.pointer.get().is_some_and(|(at, _)| at == line);
+        match row {
+            Row::Header(_) => {}
+            Row::Line(_) if pointed => {}
+            _ => return None,
+        }
+        shown.model.as_ref()?.check(row)
+    }
+
+    /// Does what the control of `kind` by `line` does: stages its changes,
+    /// unless all are staged, when it unstages them, or discards them, once
+    /// asked whether to.
+    fn activate(&self, line: i32, kind: Kind) {
+        let Some(check) = self.control(line) else {
+            return;
+        };
+        let action = match kind {
+            Kind::Check if check == Check::On => Action::Unstage,
+            Kind::Check => Action::Stage,
+            Kind::Discard => Action::Discard,
+        };
+        let changes = {
+            let shown = self.imp().shown.borrow();
+            let Some(Shown {
+                rows,
+                model: Some(model),
+                ..
+            }) = shown.as_ref()
+            else {
+                return;
+            };
+            let row = rows[usize::try_from(line).unwrap_or_default()];
+            model.changes(row)
+        };
         let diff = self.clone();
         glib::spawn_future_local(async move {
             let Some(window) = diff.root().and_downcast::<Window>() else {
                 return;
             };
             if action == Action::Discard {
-                let body = format!(
-                    "These changes to “{}” will be lost.",
-                    display_name(&diff.file())
-                );
+                let name = display_name(&diff.file());
+                let body = format!("These changes to “{name}” will be lost.");
                 if !confirm(&window, "Discard Changes?", &body, "_Discard").await {
                     return;
                 }
             }
-            if diff.set_applying(true) {
+            if diff.imp().writing.replace(true) {
                 return;
             }
-            let top = diff.imp().target.borrow().top.clone();
-            let result = git::apply(&top, &patch, action.cached(), action.reverse()).await;
-            diff.set_applying(false);
+            let result = diff.write(&changes, action).await;
+            diff.imp().writing.set(false);
             if let Err(err) = result {
-                window.failed(action.label(), &err);
+                let what = match action {
+                    Action::Stage => "Stage",
+                    Action::Unstage => "Unstage",
+                    Action::Discard => "Discard",
+                };
+                window.failed(what, &err);
             }
             window.refresh_changes();
         });
     }
 
-    /// Marks git as applying a hunk, or not, the buttons insensitive while
-    /// it is, so that one is applied at a time. Returns whether it was.
-    fn set_applying(&self, applying: bool) -> bool {
-        let imp = self.imp();
-        for buttons in imp.buttons.borrow().iter() {
-            buttons.set_sensitive(!applying);
+    /// Does `action` with the changes at `changes`, unless git now says
+    /// otherwise of the file than it did as they were shown.
+    async fn write(&self, changes: &[usize], action: Action) -> Result<(), String> {
+        let (Some((top, path)), from) = (self.path(), self.imp().target.borrow().from.clone())
+        else {
+            return Ok(());
+        };
+        let now = git::file_diffs(&top, &path, from.as_deref()).await?;
+        let (writes, mode, in_index) = {
+            let shown = self.imp().shown.borrow();
+            let Some(model) = shown.as_ref().and_then(|shown| shown.model.as_ref()) else {
+                return Ok(());
+            };
+            if model.source != now {
+                return Err("The file has changed since its changes were shown".to_owned());
+            }
+            let in_index = model.source.index_mode.is_some();
+            (model.writes(changes, action), model.mode.clone(), in_index)
+        };
+        write(&top, &path, writes, &mode, in_index).await
+    }
+}
+
+/// Writes `writes` to the file at `path` in the work tree at `top`, of
+/// `mode`, which the index has, if `in_index`.
+async fn write(
+    top: &Path,
+    path: &Path,
+    Writes { index, worktree }: Writes,
+    mode: &str,
+    in_index: bool,
+) -> Result<(), String> {
+    let bytes = |content: &Content| match content {
+        Content::Bytes(bytes) => Some(bytes.clone()),
+        Content::Gone => None,
+    };
+    // Nothing to take out of an index without the file.
+    if in_index || index != Content::Gone {
+        git::set_index(top, path, bytes(&index).as_deref(), mode).await?;
+    }
+    if let Some(worktree) = worktree {
+        git::set_worktree(top, path, bytes(&worktree).as_deref(), mode).await?;
+    }
+    Ok(())
+}
+
+/// Colours the text of `buffer`'s lines added and removed, and hunks'
+/// headers, for the `dark` style, or the light.
+fn color_tags(buffer: &sourceview::Buffer, dark: bool) {
+    let table = buffer.tag_table();
+    for (name, light, dark_color, _) in COLORS {
+        if let Some(tag) = table.lookup(name) {
+            let color = if dark { dark_color } else { light };
+            tag.set_foreground_rgba(gdk::RGBA::parse(color).ok().as_ref());
         }
-        imp.applying.replace(applying)
     }
 }
 
@@ -419,7 +504,18 @@ fn tags(hunks: &str) -> Vec<Option<&'static str>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{hunks, tags};
+    use gtk::gdk;
+
+    use super::{COLORS, hunks, tags};
+
+    #[test]
+    fn colours_parse() {
+        for (_, light, dark, background) in COLORS {
+            for color in [Some(light), Some(dark), background].into_iter().flatten() {
+                assert!(gdk::RGBA::parse(color).is_ok(), "{color}");
+            }
+        }
+    }
 
     #[test]
     fn lines_are_marked_in_every_column() {

@@ -506,7 +506,7 @@ impl Window {
     pub fn show_diff(&self, file: &gio::File, target: diff::Target) {
         let tabs = &self.imp().tabs;
         let shown = self.tabs().find_map(|tab| match tab {
-            Tab::Diff(diff) if diff.shows(file, target.staged) => Some(diff),
+            Tab::Diff(diff) if diff.shows(file) => Some(diff),
             _ => None,
         });
         if let Some(diff) = shown {

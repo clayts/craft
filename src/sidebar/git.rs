@@ -1,7 +1,7 @@
 //! The sidebar's page for git: the branch checked out, to switch from,
-//! fetching, pulling and pushing, what has
-//! changed, to look at, stage, unstage or discard, and a message to commit
-//! it with.
+//! fetching, pulling and pushing, what has changed, to look at, stage,
+//! unstage or discard, and buttons to commit it, asking for a message, or
+//! discard it all.
 
 use std::cell::{Cell, RefCell};
 use std::ffi::OsString;
@@ -63,11 +63,12 @@ struct Inner {
     rows: gio::ListStore,
     /// The changes, or that there are none.
     changes: gtk::Stack,
-    /// The message to commit with, kept until committed with.
-    message: gtk::TextBuffer,
-    /// The box for the message and the button to commit, shown only while
+    /// The message to commit with, as last written, kept until committed
+    /// with.
+    draft: RefCell<Draft>,
+    /// The buttons to commit and to discard every change, shown only while
     /// something has changed.
-    composer: gtk::Box,
+    foot: gtk::Box,
     /// The button to commit every change, or those staged.
     commit: gtk::Button,
     /// The branch checked out, on the button for switching.
@@ -122,25 +123,14 @@ impl Default for Git {
         let rows = gio::ListStore::new::<glib::BoxedAnyObject>();
         let changes = changes_page(&rows);
 
-        let (composer, message, commit) = composer();
-
-        // The composer keeps its height as the page's changes, and is
-        // resized by dragging its top edge.
-        let split = gtk::Paned::builder()
-            .orientation(gtk::Orientation::Vertical)
-            .start_child(&changes)
-            .end_child(&composer)
-            .resize_start_child(true)
-            .resize_end_child(false)
-            .shrink_start_child(false)
-            .shrink_end_child(false)
-            .vexpand(true)
-            .build();
+        let (foot, commit) = foot();
+        changes.set_vexpand(true);
 
         let repository = gtk::Box::new(gtk::Orientation::Vertical, 0);
         repository.append(&controls);
         repository.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-        repository.append(&split);
+        repository.append(&changes);
+        repository.append(&foot);
 
         let widget = gtk::Stack::new();
         widget.add_named(&none, Some("none"));
@@ -157,8 +147,8 @@ impl Default for Git {
             status: RefCell::default(),
             rows,
             changes,
-            message,
-            composer: composer.clone(),
+            draft: RefCell::default(),
+            foot,
             commit,
             branch,
             behind,
@@ -174,12 +164,6 @@ impl Default for Git {
         }));
         let inner = &git.0;
         add_actions(inner);
-        // Committing waits for a message.
-        inner.message.connect_changed(glib::clone!(
-            #[weak]
-            inner,
-            move |_| inner.update_actions()
-        ));
         // The branches are listed anew as they show.
         popover.connect_show(glib::clone!(
             #[weak]
@@ -304,9 +288,9 @@ impl Inner {
         // A merge just begun, with the message git suggests, unless another
         // is written.
         if let Some(suggested) = (status.merge.as_deref())
-            .filter(|_| self.status.borrow().merge.is_none() && message(&self.message).is_empty())
+            .filter(|_| self.status.borrow().merge.is_none() && self.draft.borrow().is_empty())
         {
-            self.message.set_text(suggested);
+            self.draft.replace(Draft::of(suggested));
         }
         if moved || *self.status.borrow() != status {
             let rows = rows(&gio::File::for_path(top), &status);
@@ -357,15 +341,8 @@ impl Inner {
         let repository = self.top.borrow().is_some();
         let state = State::of(&self.status.borrow());
         let committed = self.status.borrow().commit.is_some();
-        let written = !message(&self.message).is_empty();
-        self.commit.set_label(if state.staged {
-            "Commit _Staged"
-        } else if state.merging {
-            "Commit _Merge"
-        } else {
-            "Commit _All"
-        });
-        self.composer.set_visible(
+        self.commit.set_label(state.commit_label());
+        self.foot.set_visible(
             repository && (state.staged || state.unstaged || state.conflicted || state.merging),
         );
         for name in self.actions.list_actions() {
@@ -374,7 +351,6 @@ impl Inner {
                     "init" => !repository,
                     "commit" => {
                         repository
-                            && written
                             && !state.conflicted
                             && (state.staged || state.unstaged || state.merging)
                     }
@@ -537,40 +513,40 @@ impl Inner {
         self.run("Push", task, |inner| inner.toast("Pushed"));
     }
 
-    /// Commits with the message written what is staged, or if nothing is,
-    /// every change, staging it first, unless a merge is under way, which
-    /// is committed with only what is staged, as `git commit` would.
+    /// Asks for a message, then commits with it what is staged, or if
+    /// nothing is, every change, staging it first, unless a merge is under
+    /// way, which is committed with only what is staged, as `git commit`
+    /// would. The message is kept, as a draft, until committed with.
     fn commit(self: &Rc<Self>) {
-        let Some(top) = self.top.borrow().clone() else {
+        let (Some(top), Some(window)) = (self.top.borrow().clone(), self.window()) else {
             return;
         };
-        let written = message(&self.message);
-        if written.is_empty() {
-            return;
-        }
         let state = State::of(&self.status.borrow());
         let all = !state.staged && !state.merging;
-        let task = glib::clone!(
-            #[strong]
-            written,
-            async move {
+        let draft = self.draft.borrow().clone();
+        let inner = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let (draft, chosen) = compose(&window, state.commit_label(), draft).await;
+            let Some(inner) = inner.upgrade() else {
+                return;
+            };
+            let written = draft.message();
+            inner.draft.replace(draft);
+            if !chosen {
+                return;
+            }
+            let task = async move {
                 if all {
                     git::run(&top, ["add", "--all"]).await?;
                 }
                 git::run(&top, ["commit", "--quiet", "-m", &written])
                     .await
                     .map(drop)
-            }
-        );
-        self.run("Commit", task, move |inner| inner.sent(&written));
-    }
-
-    /// Clears the message, as committed with, `sent`, unless another was
-    /// written meanwhile.
-    fn sent(&self, sent: &str) {
-        if !sent.is_empty() && message(&self.message) == sent {
-            self.message.set_text("");
-        }
+            };
+            inner.run("Commit", task, |inner| {
+                inner.draft.take();
+            });
+        });
     }
 
     /// Stages the file at `path`, or unstages it if `unstage`, its old path
@@ -745,22 +721,21 @@ impl Inner {
         });
     }
 
-    /// Shows how the file at `path` has changed: what is `staged`, or what
-    /// is not.
-    fn diff(&self, path: &str, staged: bool) {
+    /// Shows how the file at `path` has changed.
+    fn diff(&self, path: &str) {
         let (Some(top), Some(change), Some(window)) =
             (self.top.borrow().clone(), self.change(path), self.window())
         else {
             return;
         };
         let file = gio::File::for_path(top.join(path));
-        let target = Target {
-            top,
-            from: change.from.filter(|_| staged),
-            staged,
-            untracked: !staged && change.unstaged == '?',
-        };
-        window.show_diff(&file, target);
+        window.show_diff(
+            &file,
+            Target {
+                top,
+                from: change.from,
+            },
+        );
     }
 
     /// Opens the file at `path`, unless it is gone.
@@ -820,9 +795,8 @@ fn add_actions(inner: &Rc<Inner>) {
         ));
         inner.actions.add_action(&action);
     }
-    let with_text: [(&str, ActivateWith); 10] = [
-        ("diff", |inner, path| inner.diff(path, false)),
-        ("diff-staged", |inner, path| inner.diff(path, true)),
+    let with_text: [(&str, ActivateWith); 9] = [
+        ("diff", |inner, path| inner.diff(path)),
         ("stage", |inner, path| inner.stage(path, false)),
         ("unstage", |inner, path| inner.stage(path, true)),
         ("discard", Inner::discard),
@@ -937,10 +911,80 @@ fn changes_page(rows: &gio::ListStore) -> gtk::Stack {
     changes
 }
 
-/// The foot of the page: a box for the message to commit with, and the
-/// button to commit. Returns it, the message and the button.
-fn composer() -> (gtk::Box, gtk::TextBuffer, gtk::Button) {
-    let view = gtk::TextView::builder()
+/// The foot of the page: the buttons to commit, and to discard every
+/// change. Returns it and the button to commit.
+fn foot() -> (gtk::Box, gtk::Button) {
+    let commit = gtk::Button::builder()
+        .label("Commit _All")
+        .use_underline(true)
+        .action_name("git.commit")
+        .css_classes(["suggested-action"])
+        .build();
+    let discard = gtk::Button::builder()
+        .label("_Discard All")
+        .use_underline(true)
+        .action_name("git.reset")
+        .css_classes(["destructive-action"])
+        .build();
+    let foot = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(6)
+        .margin_top(6)
+        .margin_bottom(6)
+        .margin_start(6)
+        .margin_end(6)
+        .visible(false)
+        .build();
+    foot.append(&commit);
+    foot.append(&discard);
+    (foot, commit)
+}
+
+/// A message to commit with, as written: its subject, and its description.
+#[derive(Clone, Default)]
+struct Draft {
+    subject: String,
+    description: String,
+}
+
+impl Draft {
+    /// The draft of `message`: its first line as its subject, and the rest,
+    /// after the blank line, as its description.
+    fn of(message: &str) -> Self {
+        let (subject, description) = message.split_once('\n').unwrap_or((message, ""));
+        Self {
+            subject: subject.trim().to_owned(),
+            description: description.trim().to_owned(),
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.subject.trim().is_empty() && self.description.trim().is_empty()
+    }
+
+    /// The message: the subject, then a blank line and the description, if
+    /// there is one, without the space around either.
+    fn message(&self) -> String {
+        let (subject, description) = (self.subject.trim(), self.description.trim());
+        if description.is_empty() {
+            subject.to_owned()
+        } else {
+            format!("{subject}\n\n{description}")
+        }
+    }
+}
+
+/// Asks in a dialog over `window` for a message to commit with, a subject
+/// and a description, starting from `draft`, to do what `label`, the
+/// button committing, says. Returns the draft as left, and whether to
+/// commit with it.
+async fn compose(window: &Window, label: &str, draft: Draft) -> (Draft, bool) {
+    let subject = gtk::Entry::builder()
+        .placeholder_text("Subject")
+        .text(&draft.subject)
+        .activates_default(true)
+        .build();
+    let description = gtk::TextView::builder()
         .wrap_mode(gtk::WrapMode::WordChar)
         .accepts_tab(false)
         .top_margin(6)
@@ -948,9 +992,10 @@ fn composer() -> (gtk::Box, gtk::TextBuffer, gtk::Button) {
         .left_margin(8)
         .right_margin(8)
         .build();
-    let buffer = view.buffer();
+    let buffer = description.buffer();
+    buffer.set_text(&draft.description);
     let placeholder = gtk::Label::builder()
-        .label("Message")
+        .label("Description")
         .xalign(0.0)
         .valign(gtk::Align::Start)
         .margin_top(6)
@@ -963,42 +1008,42 @@ fn composer() -> (gtk::Box, gtk::TextBuffer, gtk::Button) {
         .transform_to(|_, text: String| Some(text.is_empty()))
         .sync_create()
         .build();
-    // At first as tall as its message, up to a limit, then as tall as its
-    // top edge is dragged.
     let scrolled = gtk::ScrolledWindow::builder()
-        .child(&view)
+        .child(&description)
         .hscrollbar_policy(gtk::PolicyType::Never)
-        .min_content_height(60)
-        .max_content_height(160)
-        .propagate_natural_height(true)
-        .vexpand(true)
+        .min_content_height(120)
         .build();
     let overlay = gtk::Overlay::builder().child(&scrolled).build();
     overlay.add_overlay(&placeholder);
-    let commit = gtk::Button::builder()
-        .label("Commit _All")
-        .use_underline(true)
-        .action_name("git.commit")
-        .css_classes(["suggested-action"])
-        .build();
-    let composer = gtk::Box::builder()
-        .orientation(gtk::Orientation::Vertical)
-        .spacing(6)
-        .margin_top(6)
-        .margin_bottom(6)
-        .margin_start(6)
-        .margin_end(6)
-        .visible(false)
-        .build();
-    composer.append(&gtk::Frame::builder().child(&overlay).vexpand(true).build());
-    composer.append(&commit);
-    (composer, buffer, commit)
-}
+    let fields = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    fields.append(&subject);
+    fields.append(&gtk::Frame::builder().child(&overlay).build());
 
-/// The message written in `buffer`, without the space around it.
-fn message(buffer: &gtk::TextBuffer) -> String {
+    let dialog = adw::AlertDialog::builder()
+        .heading(label.replace('_', ""))
+        .extra_child(&fields)
+        .prefer_wide_layout(true)
+        .default_response("commit")
+        .close_response("cancel")
+        .build();
+    dialog.add_responses(&[("cancel", "_Cancel"), ("commit", "C_ommit")]);
+    dialog.set_response_appearance("commit", adw::ResponseAppearance::Suggested);
+    // Committing waits for a subject.
+    let subjected = |subject: &gtk::Entry| !subject.text().trim().is_empty();
+    dialog.set_response_enabled("commit", subjected(&subject));
+    subject.connect_changed(glib::clone!(
+        #[weak]
+        dialog,
+        move |subject| dialog.set_response_enabled("commit", subjected(subject))
+    ));
+    dialog.set_focus(Some(&subject));
+    let chosen = dialog.choose_future(Some(window)).await == "commit";
     let (start, end) = buffer.bounds();
-    buffer.text(&start, &end, false).trim().to_owned()
+    let draft = Draft {
+        subject: subject.text().into(),
+        description: buffer.text(&start, &end, false).into(),
+    };
+    (draft, chosen)
 }
 
 /// What the work tree's changes are: whether any are staged, any are not,
@@ -1014,6 +1059,17 @@ struct State {
 }
 
 impl State {
+    /// What the button to commit says it commits.
+    fn commit_label(self) -> &'static str {
+        if self.staged {
+            "Commit _Staged"
+        } else if self.merging {
+            "Commit _Merge"
+        } else {
+            "Commit _All"
+        }
+    }
+
     fn of(status: &Status) -> Self {
         let changes = &status.changes;
         Self {
@@ -1025,8 +1081,8 @@ impl State {
     }
 }
 
-/// The row of buttons for pulling and pushing, with their counts, for the
-/// stash's menu, and for discarding changes. Returns it, and the buttons for pulling and pushing,
+/// The row of buttons for pulling and pushing, with their counts, and for
+/// the stash's menu. Returns it, and the buttons for pulling and pushing,
 /// each with its count.
 fn sync_row() -> (
     gtk::Box,
@@ -1047,16 +1103,9 @@ fn sync_row() -> (
         .build();
     syncing.append(&pull);
     syncing.append(&push);
-    let discard = gtk::Button::builder()
-        .icon_name("user-trash-symbolic")
-        .tooltip_text("Discard All Changes")
-        .action_name("git.reset")
-        .css_classes(["destructive-action"])
-        .build();
     let sync = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     sync.append(&syncing);
     sync.append(&stash);
-    sync.append(&discard);
     (sync, (pull, behind), (push, ahead))
 }
 
@@ -1394,14 +1443,31 @@ fn open_row(list: &gtk::ListView, position: u32) {
     else {
         return;
     };
-    let Row {
-        section, change, ..
-    } = &*object.borrow::<Row>();
-    let path = change.path.to_string_lossy().to_variant();
-    let action = if *section == Section::Staged {
-        "git.diff-staged"
-    } else {
-        "git.diff"
-    };
-    let _ = list.activate_action(action, Some(&path));
+    let path = (object.borrow::<Row>().change.path)
+        .to_string_lossy()
+        .to_variant();
+    let _ = list.activate_action("git.diff", Some(&path));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Draft;
+
+    #[test]
+    fn messages_are_a_subject_then_a_description() {
+        let draft = Draft {
+            subject: " Fix it ".to_owned(),
+            description: "\nBecause.\n\nAnd so.\n".to_owned(),
+        };
+        assert_eq!(draft.message(), "Fix it\n\nBecause.\n\nAnd so.");
+        let bare = Draft {
+            subject: "Fix it".to_owned(),
+            description: "  ".to_owned(),
+        };
+        assert_eq!(bare.message(), "Fix it");
+        let merge = Draft::of("Merge branch 'other'\n\nConflicts:\n\tf");
+        assert_eq!(merge.subject, "Merge branch 'other'");
+        assert_eq!(merge.description, "Conflicts:\n\tf");
+        assert!(Draft::default().is_empty());
+    }
 }
