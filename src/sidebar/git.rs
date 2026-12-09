@@ -1013,7 +1013,7 @@ fn sync_row() -> (
     syncing.append(&push);
     let discard = gtk::Button::builder()
         .icon_name("user-trash-symbolic")
-        .tooltip_text("Discard Changes")
+        .tooltip_text("Discard All Changes")
         .action_name("git.reset")
         .css_classes(["destructive-action"])
         .build();
@@ -1258,18 +1258,11 @@ fn row_menu(
     let menu = gio::Menu::new();
     let path = change.path.to_string_lossy();
     let path = Some(path.as_ref());
-    let diff = if *section == Section::Staged {
-        "diff-staged"
-    } else {
-        "diff"
-    };
-    menu.append_item(&item("Show Changes", diff, path));
-    menu.append_item(&item("Open File", "open", path));
+    // Only changes not staged are discarded; clicking the row shows them.
     if *section == Section::Changes {
-        let changes = gio::Menu::new();
-        changes.append_item(&item("Discard Changes…", "discard", path));
-        menu.append_section(None, &changes);
+        menu.append_item(&item("Discard Changes…", "discard", path));
     }
+    menu.append_item(&item("Open File", "open", path));
     menu
 }
 
