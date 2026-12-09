@@ -48,15 +48,6 @@ listview.navigation-sidebar > row {
   min-height: 30px;
 }
 
-/* A file tree row's mark for what servers find wrong in its file, or in
-   files in its folder: a dot in the colour of the worst. */
-.problem-dot {
-  min-width: 6px;
-  min-height: 6px;
-  border-radius: 3px;
-  background-color: currentColor;
-}
-
 /* What servers find wrong is marked, wherever it shows, in the colour that
    underlines it, which Craft names as the configuration or the colour scheme
    gives it. */
@@ -76,9 +67,10 @@ listview.navigation-sidebar > row {
   color: @problem_hint;
 }
 
-/* How many errors are found, on the Diagnostics button: a small dot in the
-   colour of errors, over the button's corner, round for one digit and a pill
-   for more. Its text sits half a pixel lower than a label's would, as
+/* How many errors are found, on the Diagnostics button, and how many files
+   have changed, on the Git button: a small dot over the button's corner,
+   round for one digit and a pill for more, in the colour of errors, or the
+   accent colour. Its text sits half a pixel lower than a label's would, as
    digits, rising from the baseline, would otherwise sit high. */
 .badge {
   font-size: 9px;
@@ -87,8 +79,16 @@ listview.navigation-sidebar > row {
   min-height: 11.5px;
   padding: 0.5px 2px 0;
   border-radius: 6px;
+}
+
+.badge.errors {
   background-color: @problem_error;
   color: @problem_error_text;
+}
+
+.badge.changes {
+  background-color: @accent_bg_color;
+  color: @accent_fg_color;
 }
 
 /* The completion popup is coloured as a hover is: grey, a quarter of its

@@ -186,7 +186,7 @@ impl Default for Git {
             inner,
             move |_| inner.list_branches(&branch_list)
         ));
-        // Asked again as it shows, as it is not while hidden.
+        // Asked again as it shows, as files may have changed meanwhile.
         inner.widget.connect_map(glib::clone!(
             #[weak]
             inner,
@@ -212,7 +212,7 @@ impl Git {
     }
 
     /// Asks git again for the work tree's state, as files may have changed,
-    /// if the page shows, as it is asked whenever it comes to.
+    /// whether or not the page shows, as the Git toggle counts the changes.
     pub fn refresh(&self) {
         self.0.refresh();
     }
@@ -242,9 +242,6 @@ impl Inner {
         let Some(root) = self.root.borrow().clone() else {
             return;
         };
-        if !self.widget.is_mapped() {
-            return;
-        }
         let inner = Rc::downgrade(self);
         self.refreshing.run(async move {
             let found = match git::work_tree(&root).await {
@@ -274,6 +271,9 @@ impl Inner {
         self.init.set_visible(init);
         self.widget.set_visible_child_name("none");
         self.update_actions();
+        if let Some(window) = self.window() {
+            window.show_changes(0);
+        }
     }
 
     /// Shows the state, `status`, of the work tree at `top`, watching its git
@@ -309,8 +309,9 @@ impl Inner {
             self.status.replace(status);
         }
         self.update_actions();
-        // Files' changes may have changed too.
         if let Some(window) = self.window() {
+            window.show_changes(self.status.borrow().changes.len());
+            // Files' changes may have changed too.
             window.refresh_diffs();
         }
     }

@@ -40,7 +40,7 @@ pub struct Config {
     pub grid: bool,
     /// How many characters wide an editor's text should be, if it is to be
     /// marked by its right margin.
-    pub width: Option<u32>,
+    pub margin: Option<u32>,
     /// Whether editors wrap long lines from the start.
     #[serde(default)]
     pub wrap_lines: bool,
@@ -216,7 +216,7 @@ mod tests {
                 .unwrap()
                 .cursor_position
         );
-        assert_eq!(config.width, None);
+        assert_eq!(config.margin, None);
         assert!(parse(r#"{ "wrap_lines": true }"#).unwrap().wrap_lines);
         assert!(
             !parse(r#"{ "format_on_save": false }"#)
@@ -308,7 +308,7 @@ mod tests {
             rgba("rgba(255, 255, 255, 0.5)")
         );
         assert_eq!(underlines.information, None);
-        assert_eq!(parse(r#"{ "width": 100 }"#).unwrap().width, Some(100));
+        assert_eq!(parse(r#"{ "margin": 100 }"#).unwrap().margin, Some(100));
         let config = parse(r#"{ "scheme": { "light": "kate", "dark": "oblivion" } }"#).unwrap();
         assert_eq!(
             config.scheme.unwrap(),

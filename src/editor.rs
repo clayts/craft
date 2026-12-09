@@ -70,6 +70,10 @@ mod imp {
         pub(super) saving: Cell<bool>,
         /// Whether it has been saved since it was opened.
         pub(super) saved: Cell<bool>,
+        /// The text the file holds, as the buffer would, and how many
+        /// characters long it is, while that is known: the buffer has no
+        /// unsaved changes whenever it holds it again.
+        pub(super) on_disk: RefCell<Option<(i32, glib::GString)>>,
         /// Saves waiting for the one under way, to be told once it is done.
         pub(super) waiting: RefCell<Vec<futures_channel::oneshot::Sender<()>>>,
         /// The file as its language server has it, if one is running.
@@ -114,6 +118,21 @@ mod imp {
                     generation.set(generation.get().wrapping_add(1));
                 }
             ));
+            // After the buffer has marked itself modified, as every change
+            // does.
+            self.buffer.connect_local(
+                "changed",
+                true,
+                glib::clone!(
+                    #[weak]
+                    obj,
+                    #[upgrade_or_default]
+                    move |_| {
+                        obj.unmark_if_unchanged();
+                        None
+                    }
+                ),
+            );
             self.buffer
                 .connect_modified_changed(crate::ui::calls(&*obj, super::Editor::notify_title));
             adw::StyleManager::default()
@@ -136,9 +155,9 @@ mod imp {
             view.set_smart_backspace(true);
             view.set_smart_home_end(sourceview::SmartHomeEndType::Before);
             view.set_tab_width(4);
-            // A line after the configuration's width of text, if it gives
-            // one, shading the text beyond, in the scheme's colours.
-            if let Some(width) = crate::config::get().width {
+            // A line at the configuration's margin, its width of text, if it
+            // gives one, shading the text beyond, in the scheme's colours.
+            if let Some(width) = crate::config::get().margin {
                 view.set_right_margin_position(width.clamp(1, 1000));
                 view.set_show_right_margin(true);
             }
@@ -446,6 +465,7 @@ impl Editor {
         buffer.set_text(&text);
         buffer.end_irreversible_action();
         buffer.set_modified(false);
+        editor.keep_on_disk();
         buffer.place_cursor(&buffer.start_iter());
         imp.etag.replace(etag);
         // Once there is text to tell its language by.
@@ -460,6 +480,34 @@ impl Editor {
 
     pub fn is_modified(&self) -> bool {
         self.imp().buffer.is_modified()
+    }
+
+    /// Takes the buffer's text to be the file's, as it is just read or
+    /// written.
+    fn keep_on_disk(&self) {
+        let buffer = &self.imp().buffer;
+        let text = buffer.text(&buffer.start_iter(), &buffer.end_iter(), true);
+        self.imp()
+            .on_disk
+            .replace(Some((buffer.char_count(), text)));
+    }
+
+    /// Has the buffer no unsaved changes if it holds the file's text again,
+    /// as when an edit is taken back by hand.
+    fn unmark_if_unchanged(&self) {
+        let imp = self.imp();
+        let buffer = &imp.buffer;
+        if !buffer.is_modified() {
+            return;
+        }
+        let unchanged = imp.on_disk.borrow().as_ref().is_some_and(|(chars, text)| {
+            // Counting is quicker than comparing, and mostly enough.
+            *chars == buffer.char_count()
+                && buffer.text(&buffer.start_iter(), &buffer.end_iter(), true) == *text
+        });
+        if unchanged {
+            buffer.set_modified(false);
+        }
     }
 
     /// Whether it has neither unsaved changes nor been saved since it was
@@ -719,7 +767,8 @@ impl Editor {
         if info.etag() == *imp.etag.borrow() {
             return;
         }
-        // The text no longer matches the file's.
+        // The text no longer matches the file's, nor is the file's known.
+        imp.on_disk.take();
         imp.buffer.set_modified(true);
         imp.banner
             .set_title(&format!("“{}” has changed", display_name(&self.file())));
@@ -743,6 +792,7 @@ impl Editor {
         lsp::replace_all(buffer.upcast_ref(), &text);
         imp.crlf.set(crlf);
         imp.etag.replace(etag);
+        self.keep_on_disk();
         buffer.set_modified(false);
         imp.banner.set_revealed(false);
     }
@@ -786,10 +836,11 @@ impl Editor {
         let buffer = &imp.buffer;
         let generation = imp.generation.get();
         let text = buffer.text(&buffer.start_iter(), &buffer.end_iter(), true);
+        let chars = buffer.char_count();
         let mut contents = if imp.crlf.get() {
             with_crlf(&text).into()
         } else {
-            text
+            text.clone()
         };
         let mut etag = imp.etag.borrow().clone();
         loop {
@@ -806,9 +857,13 @@ impl Editor {
                 Ok((_, new_etag)) => {
                     imp.etag.replace(new_etag);
                     imp.banner.set_revealed(false);
-                    // Edits made while writing are still unsaved.
+                    imp.on_disk.replace(Some((chars, text)));
+                    // Edits made while writing are still unsaved, unless
+                    // they come back to what was written.
                     if imp.generation.get() == generation {
                         buffer.set_modified(false);
+                    } else {
+                        self.unmark_if_unchanged();
                     }
                     return Ok(());
                 }

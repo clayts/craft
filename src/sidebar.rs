@@ -22,9 +22,9 @@ const MAX_WIDTH: f64 = 0.6;
 /// The pages, by name, each with its toggle's tooltip and icon.
 const PAGES: [(&str, &str, &str); 4] = [
     (FILES, "Files", "folder-symbolic"),
-    (GIT, "Git", "builder-vcs-git-symbolic"),
     (SEARCH, "Find and Replace", "system-search-symbolic"),
     (DIAGNOSTICS, "Diagnostics", "dialog-warning-symbolic"),
+    (GIT, "Git", "builder-vcs-git-symbolic"),
 ];
 
 pub const FILES: &str = "files";
@@ -53,7 +53,9 @@ struct Inner {
     /// active toggle without its being chosen.
     arranging: Cell<bool>,
     /// How many errors are found, on the Diagnostics toggle.
-    badge: gtk::Label,
+    errors: gtk::Label,
+    /// How many files have changed, on the Git toggle.
+    changes: gtk::Label,
     /// Whether only the find page showed the sidebar, which is to be hidden
     /// again as the page closes.
     revealed: Cell<bool>,
@@ -95,13 +97,6 @@ impl Sidebar {
             .show_sidebar(false)
             .build();
         sidebar.add_overlay(&resize_handle(&split_view));
-        let badge = gtk::Label::builder()
-            .halign(gtk::Align::End)
-            .valign(gtk::Align::Start)
-            .visible(false)
-            .can_target(false)
-            .css_classes(["badge", "numeric"])
-            .build();
         let sidebar = Self(Rc::new(Inner {
             split_view,
             pages,
@@ -111,7 +106,8 @@ impl Sidebar {
             // Left out until a server runs.
             diagnosable: Cell::new(false),
             arranging: Cell::new(false),
-            badge,
+            errors: badge("errors"),
+            changes: badge("changes"),
             revealed: Cell::new(false),
         }));
         let inner = &sidebar.0;
@@ -247,9 +243,13 @@ impl Sidebar {
 
     /// Shows how many `errors` are found on the Diagnostics toggle.
     pub fn set_errors(&self, errors: usize) {
-        let badge = &self.0.badge;
-        badge.set_label(&errors.to_string());
-        badge.set_visible(errors > 0);
+        show_count(&self.0.errors, errors);
+    }
+
+    /// Shows how many files have `changed`, as git's page lists them, on the
+    /// Git toggle.
+    pub fn set_changes(&self, changed: usize) {
+        show_count(&self.0.changes, changed);
     }
 }
 
@@ -277,29 +277,32 @@ impl Inner {
     }
 
     /// The toggle for the page `name`, with its `tooltip` and `icon`, and for
-    /// Diagnostics, the badge.
+    /// Diagnostics and Git, their badges.
     fn toggle(&self, name: &str, tooltip: &str, icon: &str) -> adw::Toggle {
         let toggle = adw::Toggle::builder()
             .name(name)
             .tooltip(tooltip)
             .icon_name(icon)
             .build();
-        if name == DIAGNOSTICS {
-            // Taken from the toggle it was on before.
-            if let Some(overlay) = self.badge.parent().and_downcast::<gtk::Overlay>() {
-                overlay.remove_overlay(&self.badge);
-            }
-            // The badge over the icon's corner, the icon as wide again on
-            // its other side, to stay in the middle.
-            let icon = gtk::Image::builder()
-                .icon_name(icon)
-                .margin_start(8)
-                .margin_end(8)
-                .build();
-            let overlay = gtk::Overlay::builder().child(&icon).build();
-            overlay.add_overlay(&self.badge);
-            toggle.set_child(Some(&overlay));
+        let badge = match name {
+            DIAGNOSTICS => &self.errors,
+            GIT => &self.changes,
+            _ => return toggle,
+        };
+        // Taken from the toggle it was on before.
+        if let Some(overlay) = badge.parent().and_downcast::<gtk::Overlay>() {
+            overlay.remove_overlay(badge);
         }
+        // The badge over the icon's corner, the icon as wide again on its
+        // other side, to stay in the middle.
+        let icon = gtk::Image::builder()
+            .icon_name(icon)
+            .margin_start(8)
+            .margin_end(8)
+            .build();
+        let overlay = gtk::Overlay::builder().child(&icon).build();
+        overlay.add_overlay(badge);
+        toggle.set_child(Some(&overlay));
         toggle
     }
 
@@ -309,6 +312,23 @@ impl Inner {
             .flatten()
             .map(String::from)
     }
+}
+
+/// A badge, of the kind `class`, to show a count over a toggle's corner.
+fn badge(class: &str) -> gtk::Label {
+    gtk::Label::builder()
+        .halign(gtk::Align::End)
+        .valign(gtk::Align::Start)
+        .visible(false)
+        .can_target(false)
+        .css_classes(["badge", "numeric", class])
+        .build()
+}
+
+/// Shows `count` on `badge`, or hides it for none.
+fn show_count(badge: &gtk::Label, count: usize) {
+    badge.set_label(&count.to_string());
+    badge.set_visible(count > 0);
 }
 
 /// A handle along the sidebar's inner edge, dragged to resize the sidebar of

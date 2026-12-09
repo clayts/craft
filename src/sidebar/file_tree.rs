@@ -1,14 +1,11 @@
 //! The project's file tree, loaded lazily and kept up to date, leaving out
-//! what git ignores. Each row has a menu to rename or trash its file, and a
-//! dot while servers find the file, or one in the folder, wrong.
+//! what git ignores. Each row has a menu to rename or trash its file.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::rc::Rc;
 
 use adw::prelude::*;
 use gtk::{gio, glib, pango};
-use lsp_types::DiagnosticSeverity;
 
 use crate::git;
 use crate::sidebar::listing::{self, list_item};
@@ -23,78 +20,9 @@ const ATTRIBUTES: &str =
 /// Version control metadata, never shown.
 pub const HIDDEN: [&str; 3] = [".git", ".hg", ".svn"];
 
-/// Marks on the tree's rows for files, and folders of files, that servers
-/// find wrong.
-#[derive(Clone, Default)]
-pub struct Marks(Rc<MarksInner>);
-
-#[derive(Default)]
-struct MarksInner {
-    /// How bad the worst that servers find in each file is, and in the files
-    /// in each folder, by its URI.
-    worst: RefCell<HashMap<String, DiagnosticSeverity>>,
-    /// Each row's dot, and the URI of the file it is for, as last bound.
-    dots: RefCell<Vec<(glib::WeakRef<gtk::Widget>, String)>>,
-}
-
-impl Marks {
-    /// Marks the files in `worst`, by URI, and the folders they are in, as
-    /// badly as the worst found in them, and unmarks all others.
-    pub fn set(&self, worst: &HashMap<String, DiagnosticSeverity>) {
-        let mut marked: HashMap<String, DiagnosticSeverity> = HashMap::new();
-        for (uri, &severity) in worst {
-            // Up through its folders, until one is marked as badly already,
-            // as are those it is in.
-            let mut at = uri.as_str();
-            loop {
-                match marked.get_mut(at) {
-                    Some(marked) if *marked <= severity => break,
-                    Some(marked) => *marked = severity,
-                    None => {
-                        marked.insert(at.to_owned(), severity);
-                    }
-                }
-                let Some(end) = at.rfind('/') else {
-                    break;
-                };
-                at = &at[..end];
-            }
-        }
-        self.0.worst.replace(marked);
-        for (dot, uri) in &*self.0.dots.borrow() {
-            if let Some(dot) = dot.upgrade() {
-                self.mark(&dot, uri);
-            }
-        }
-    }
-
-    /// Has `dot` mark the file at `uri` from now on.
-    fn bind(&self, dot: &gtk::Widget, uri: &str) {
-        let mut dots = self.0.dots.borrow_mut();
-        dots.retain(|(own, _)| own.upgrade().is_some_and(|own| own != *dot));
-        dots.push((dot.downgrade(), uri.to_owned()));
-        drop(dots);
-        self.mark(dot, uri);
-    }
-
-    /// Shows `dot` in the colour of the worst found in the file or folder at
-    /// `uri`, or hides it.
-    fn mark(&self, dot: &gtk::Widget, uri: &str) {
-        let worst = self.0.worst.borrow().get(uri).copied();
-        let Some(severity @ (DiagnosticSeverity::ERROR | DiagnosticSeverity::WARNING)) = worst
-        else {
-            dot.set_visible(false);
-            return;
-        };
-        let class = crate::sidebar::diagnostics::severity_class(severity);
-        dot.set_css_classes(&["problem-dot", class]);
-        dot.set_visible(true);
-    }
-}
-
 /// A list view of the files under `root`, which calls `on_open` with each
-/// regular file the user clicks or otherwise activates, and its marks.
-pub fn new(root: &gio::File, on_open: impl Fn(gio::File) + 'static) -> (gtk::ListView, Marks) {
+/// regular file the user clicks or otherwise activates.
+pub fn new(root: &gio::File, on_open: impl Fn(gio::File) + 'static) -> gtk::ListView {
     let filter = gtk::CustomFilter::new(|_| false);
     let ignores = git::Ignores::new(glib::clone!(
         #[weak]
@@ -129,8 +57,7 @@ pub fn new(root: &gio::File, on_open: impl Fn(gio::File) + 'static) -> (gtk::Lis
     });
 
     let target: Target = Rc::default();
-    let marks = Marks::default();
-    let factory = factory(&target, &marks);
+    let factory = factory(&target);
 
     let view = listing::view(&tree, &factory);
     view.insert_action_group("tree", Some(&actions(&target)));
@@ -146,7 +73,7 @@ pub fn new(root: &gio::File, on_open: impl Fn(gio::File) + 'static) -> (gtk::Lis
             _ => {}
         }
     });
-    (view, marks)
+    view
 }
 
 /// The file whose menu was last opened, and its row, for the menu's actions.
@@ -297,9 +224,9 @@ fn trash(info: &gio::FileInfo, row: &gtk::Widget) {
     });
 }
 
-/// Rows for files: an icon for the kind, the name, and a dot from `marks`,
-/// with a menu whose actions are on `target`.
-fn factory(target: &Target, marks: &Marks) -> gtk::SignalListItemFactory {
+/// Rows for files: an icon for the kind and the name, with a menu whose
+/// actions are on `target`.
+fn factory(target: &Target) -> gtk::SignalListItemFactory {
     let factory = gtk::SignalListItemFactory::new();
     factory.connect_setup(glib::clone!(
         #[strong]
@@ -314,13 +241,6 @@ fn factory(target: &Target, marks: &Marks) -> gtk::SignalListItemFactory {
                     .ellipsize(pango::EllipsizeMode::End)
                     .build(),
             );
-            content.append(
-                &gtk::Box::builder()
-                    .valign(gtk::Align::Center)
-                    .margin_end(6)
-                    .visible(false)
-                    .build(),
-            );
             let expander = gtk::TreeExpander::builder().child(&content).build();
             expander.add_controller(menu_on_click(glib::clone!(
                 #[strong]
@@ -330,32 +250,26 @@ fn factory(target: &Target, marks: &Marks) -> gtk::SignalListItemFactory {
             list_item(item).set_child(Some(&expander));
         }
     ));
-    factory.connect_bind(glib::clone!(
-        #[strong]
-        marks,
-        move |_, item| {
-            let item = list_item(item);
-            let row = item
-                .item()
-                .and_downcast::<gtk::TreeListRow>()
-                .expect("tree items are rows");
-            let expander = expander(item);
-            let content = expander.child().expect("expanders hold content");
-            let image = (content.first_child())
-                .and_downcast::<gtk::Image>()
-                .expect("content starts with an icon");
-            let label = (image.next_sibling())
-                .and_downcast::<gtk::Label>()
-                .expect("then a name");
-            let dot = content.last_child().expect("and ends with a dot");
-            let object = row.item().expect("rows hold items");
-            let info = info(&object);
-            image.set_from_gicon(&icon(info));
-            label.set_label(&info.display_name());
-            marks.bind(&dot, &file(info).uri());
-            expander.set_list_row(Some(&row));
-        }
-    ));
+    factory.connect_bind(|_, item| {
+        let item = list_item(item);
+        let row = item
+            .item()
+            .and_downcast::<gtk::TreeListRow>()
+            .expect("tree items are rows");
+        let expander = expander(item);
+        let content = expander.child().expect("expanders hold content");
+        let image = (content.first_child())
+            .and_downcast::<gtk::Image>()
+            .expect("content starts with an icon");
+        let label = (image.next_sibling())
+            .and_downcast::<gtk::Label>()
+            .expect("then a name");
+        let object = row.item().expect("rows hold items");
+        let info = info(&object);
+        image.set_from_gicon(&icon(info));
+        label.set_label(&info.display_name());
+        expander.set_list_row(Some(&row));
+    });
     factory.connect_unbind(|_, item| expander(list_item(item)).set_list_row(None));
     factory
 }

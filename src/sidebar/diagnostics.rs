@@ -2,7 +2,7 @@
 //! file in the order it comes. Its button counts the errors.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 
 use adw::prelude::*;
 use gtk::{gio, glib, pango};
@@ -155,20 +155,6 @@ impl Diagnostics {
         self.rows.splice(at(index), at(removed), &added);
         self.refresh();
         true
-    }
-
-    /// How bad the worst error or warning found in each file is, by its URI,
-    /// for those with any.
-    pub fn worst(&self) -> HashMap<String, DiagnosticSeverity> {
-        (self.files.borrow().iter())
-            .filter_map(|(uri, found)| {
-                let worst = (found.values().flatten())
-                    .map(|problem| problem.severity)
-                    .filter(|&severity| severity <= DiagnosticSeverity::WARNING)
-                    .min()?;
-                Some((uri.clone(), worst))
-            })
-            .collect()
     }
 
     /// Shows the problems, if there are any.

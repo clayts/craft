@@ -26,7 +26,7 @@ use crate::ui::{display_name, location};
 use crate::viewer::Viewer;
 
 mod imp {
-    use std::cell::{Cell, OnceCell, RefCell};
+    use std::cell::{OnceCell, RefCell};
 
     use adw::prelude::*;
     use adw::subclass::prelude::*;
@@ -40,7 +40,6 @@ mod imp {
     use crate::lsp;
     use crate::sidebar::Sidebar;
     use crate::sidebar::diagnostics::Diagnostics;
-    use crate::sidebar::file_tree::Marks;
     use crate::sidebar::git::Git;
     use crate::sidebar::search::Search;
     use crate::ui::calls;
@@ -51,11 +50,6 @@ mod imp {
         pub(super) toasts: adw::ToastOverlay,
         /// The file tree, finding and replacing, and what is found wrong.
         pub(super) sidebar: OnceCell<Sidebar>,
-        /// The file tree's marks for what servers find wrong.
-        pub(super) marks: RefCell<Marks>,
-        /// Whether redoing the marks is scheduled, once for a burst of
-        /// diagnostics.
-        pub(super) remarking: Cell<bool>,
         pub(super) search: Search,
         pub(super) git: Git,
         /// The selected tab's name and folder, or the window's title.
@@ -332,7 +326,7 @@ impl Window {
         imp.project.replace(Some(root.clone()));
         recent::add(root);
         imp.servers.set_root(root, self.editors());
-        let (tree, marks) = file_tree::new(
+        let tree = file_tree::new(
             root,
             glib::clone!(
                 #[weak(rename_to = win)]
@@ -340,8 +334,6 @@ impl Window {
                 move |file| win.visit_file(file)
             ),
         );
-        marks.set(&imp.diagnostics.worst());
-        imp.marks.replace(marks);
         imp.search.set_root(root);
         imp.git.set_root(root);
         self.set_title(Some(&display_name(root)));
@@ -724,6 +716,11 @@ impl Window {
         self.imp().sidebar.get().expect("windows have sidebars")
     }
 
+    /// Shows on the Git toggle how many files have `changed`.
+    pub fn show_changes(&self, changed: usize) {
+        self.sidebar().set_changes(changed);
+    }
+
     /// Shows or hides the sidebar, with the page it showed last.
     fn toggle_sidebar(&self) {
         let sidebar = self.sidebar();
@@ -1002,8 +999,7 @@ impl Window {
     }
 
     /// Lists what `server` finds wrong in `file` now, in place of what it
-    /// found before, and if that differs, marks the file tree anew once idle,
-    /// so that a burst of diagnostics marks it once.
+    /// found before.
     pub fn diagnosed(
         &self,
         server: &str,
@@ -1016,17 +1012,6 @@ impl Window {
             return;
         }
         self.sidebar().set_errors(imp.diagnostics.errors());
-        if !imp.remarking.replace(true) {
-            glib::idle_add_local_once(glib::clone!(
-                #[weak(rename_to = window)]
-                self,
-                move || {
-                    let imp = window.imp();
-                    imp.remarking.set(false);
-                    imp.marks.borrow().set(&imp.diagnostics.worst());
-                }
-            ));
-        }
     }
 
     /// Shows that `what` failed, with `error`, and Details for more than a

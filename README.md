@@ -59,8 +59,9 @@ or every change, resetting the files git tracks to the commit checked out,
 moving files git does not track to the trash; and commits, with the message
 written above the button, those staged, or if none are, every change; the box
 and the button show only while something has changed, and the box is resized by
-dragging its top edge. Git does not ask for passwords, as there is no terminal
-to ask in, so pushing and pulling need a credential helper or SSH keys.
+dragging its top edge. The page's button counts the files that have changed. Git
+does not ask for passwords, as there is no terminal to ask in, so pushing and
+pulling need a credential helper or SSH keys.
 
 Images, such as PNG, JPEG and SVG files, open as pictures to look at, scaled
 down to fit the tab, and shown anew as they change on disk. An SVG file opens as
@@ -98,7 +99,7 @@ optional:
   "wrap_lines": true,
   "line_numbers": true,
   "cursor_position": false,
-  "width": 100,
+  "margin": 100,
   "format_on_save": false,
   "signature_help": false,
   "servers": {
@@ -138,7 +139,7 @@ optional:
 - `line_numbers`, off unless `true`, numbers editors' lines in a gutter.
 - `cursor_position`, on unless `false`, shows the cursor's line and character,
   faintly, in an editor's bottom right corner as the cursor moves, for a moment.
-- `width` marks how many characters wide text should be, up to 1000, with a
+- `margin` marks how many characters wide text should be, up to 1000, with a
   line down editors' text where it ends, and the text beyond shaded, in the
   scheme's colours. Without it, nothing is marked.
 - `format_on_save`, on unless `false`, has the language server format a file
@@ -164,8 +165,7 @@ optional:
   `error`, `warning`, `information` or `hint`. Each is a colour, as CSS writes
   it, or `light` and `dark` ones, either of which may be left out. Errors and
   warnings otherwise take their colours from the scheme's own, if it has any.
-  Problems' icons, the file tree's dots and the count of errors take the same
-  colours.
+  Problems' icons and the count of errors take the same colours.
 
 ## Licence
 
