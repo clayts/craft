@@ -450,8 +450,8 @@ impl Branch {
     }
 }
 
-/// The branches of the work tree at `top`: its own, then each remote's that
-/// it has none of the same name for, `origin`'s first, each by name.
+/// The branches of the work tree at `top`: its own, and its remotes' that it
+/// has none of the same name for, together, by name.
 pub async fn branches(top: &Path) -> Result<Vec<Branch>, String> {
     let out = run(
         top,
@@ -496,14 +496,8 @@ fn parse_branches(out: &str) -> Vec<Branch> {
         }
     }
     remote.retain(|theirs| !local.iter().any(|ours| ours.name == theirs.short()));
-    remote.sort_by(|a, b| {
-        let origin = |branch: &Branch| branch.remote.as_deref() != Some("origin");
-        (origin(a).cmp(&origin(b)))
-            .then_with(|| a.remote.cmp(&b.remote))
-            .then_with(|| a.short().cmp(b.short()))
-    });
-    local.sort_by(|a, b| a.name.cmp(&b.name));
     local.extend(remote);
+    local.sort_by(|a, b| a.name.cmp(&b.name));
     local
 }
 
@@ -638,7 +632,7 @@ mod tests {
     }
 
     #[test]
-    fn branches_are_ours_then_each_remotes_we_lack() {
+    fn branches_are_ours_and_remotes_we_lack_by_name() {
         let out = [
             "  refs/heads/feature feature",
             "* refs/heads/main main",
@@ -659,13 +653,12 @@ mod tests {
             branches,
             vec![
                 branch("feature", false, None),
-                branch("main", true, None),
-                branch("origin/fix", false, Some("origin")),
                 branch("fork/docs", false, Some("fork")),
                 branch("fork/fix", false, Some("fork")),
+                branch("main", true, None),
+                branch("origin/fix", false, Some("origin")),
             ]
         );
-        assert_eq!(branches[2].short(), "fix");
     }
 
     #[test]
