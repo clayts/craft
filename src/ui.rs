@@ -179,11 +179,16 @@ pub async fn confirm(
     dialog.choose_future(Some(widget)).await == "confirm"
 }
 
-/// The icon of what discards changes.
+/// The icons of what stages changes, unstages them, discards them, and goes
+/// to them.
+pub const STAGE_ICON: &str = "list-add-symbolic";
+pub const UNSTAGE_ICON: &str = "list-remove-symbolic";
 pub const DISCARD_ICON: &str = "craft-discard-symbolic";
+pub const GO_TO_ICON: &str = "go-jump-symbolic";
 
-/// The style of a button made with [`click_twice`], clicked once: red.
-const ARMED: &str = "armed";
+/// The style of a button made with [`click_twice`], clicked once: a
+/// destructive button's.
+const ARMED: &str = "destructive-action";
 
 /// Makes `button` one to click twice: clicked, it turns red, and clicked
 /// again, it does `act`, unless the pointer has left it between, when it

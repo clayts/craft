@@ -189,10 +189,11 @@ impl Diff {
         view.set_editable(false);
         view.set_top_margin(6);
         view.set_bottom_margin(6);
-        view.set_left_margin(6);
+        // Clear of the gutter's buttons.
+        view.set_left_margin(8);
         view.set_right_margin(6);
         let gutter = ViewExt::gutter(view, gtk::TextWindowType::Left);
-        for (position, kind) in (0..).zip([Kind::Check, Kind::Discard]) {
+        for (position, kind) in (0..).zip(Kind::ALL) {
             let control = Control::new(self, kind);
             gutter.insert(&control, position);
             imp.controls.borrow_mut().push(control);
@@ -355,9 +356,9 @@ impl Diff {
             .is_some_and(|bounds| x >= bounds.x() && x < bounds.x() + bounds.width())
     }
 
-    /// Whether the box by `line` is ticked, if it shows: by a hunk's
-    /// header, or a changed line the pointer is over.
-    fn control(&self, line: i32) -> Option<Check> {
+    /// Whether the buttons show by `line`, as whether its changes are staged:
+    /// by a hunk's header, and by a changed line the pointer is over.
+    fn controls(&self, line: i32) -> Option<Check> {
         let imp = self.imp();
         let shown = imp.shown.borrow();
         let shown = shown.as_ref()?;
@@ -371,16 +372,17 @@ impl Diff {
         shown.model.as_ref()?.check(row)
     }
 
-    /// Does what the control of `kind` by `line` does: stages its changes,
-    /// unless all are staged, when it unstages them, or discards them, once
-    /// clicked a second time.
+    /// Does what the button of `kind` by `line` does: stages its changes,
+    /// unless all are staged, when it unstages them, discards them, once
+    /// clicked a second time, or goes to the line in its file.
     fn activate(&self, line: i32, kind: Kind) {
-        let Some(check) = self.control(line) else {
+        let Some(check) = self.controls(line) else {
             return;
         };
         let action = match kind {
-            Kind::Check if check == Check::On => Action::Unstage,
-            Kind::Check => Action::Stage,
+            Kind::GoTo => return self.go_to(line),
+            Kind::Stage if check == Check::On => Action::Unstage,
+            Kind::Stage => Action::Stage,
             Kind::Discard if self.imp().armed.take() == Some(line) => Action::Discard,
             Kind::Discard => {
                 self.imp().armed.set(Some(line));
@@ -422,6 +424,44 @@ impl Diff {
                 window.failed(what, &err);
             }
             window.refresh_changes();
+        });
+    }
+
+    /// Shows the file in a tab, with the cursor at the line of the work
+    /// tree's version that `line` is, or would be before if it were not
+    /// removed, or a hunk's header's first.
+    fn go_to(&self, line: i32) {
+        let at = {
+            let shown = self.imp().shown.borrow();
+            let Some(Shown {
+                rows,
+                model: Some(model),
+                ..
+            }) = shown.as_ref()
+            else {
+                return;
+            };
+            let row = usize::try_from(line).ok().and_then(|line| rows.get(line));
+            let Some(at) = row.and_then(|row| model.worktree_line(*row)) else {
+                return;
+            };
+            at
+        };
+        let Some(window) = self.root().and_downcast::<Window>() else {
+            return;
+        };
+        let file = self.file();
+        glib::spawn_future_local(async move {
+            let Some(editor) = Window::visit(&window.downgrade(), file).await else {
+                return;
+            };
+            let buffer = editor.buffer();
+            let line = i32::try_from(at).unwrap_or(i32::MAX);
+            let iter = buffer
+                .iter_at_line(line)
+                .unwrap_or_else(|| buffer.end_iter());
+            editor.reveal(&iter, &iter);
+            editor.grab_focus();
         });
     }
 

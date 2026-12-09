@@ -40,8 +40,8 @@ impl Line {
 #[derive(Debug, PartialEq)]
 pub struct Hunk {
     pub lines: Range<usize>,
-    /// Where they start in HEAD's version, and in the work tree's, and how
-    /// many lines each version has of them, as `-60,6 +60,7`.
+    /// The number of the line they start at in the work tree's version, or
+    /// in HEAD's if the work tree has none of them.
     pub header: String,
 }
 
@@ -219,8 +219,20 @@ impl Model {
         })
     }
 
-    /// The changes that `row`'s box and button are for: a hunk's, or a
-    /// line's, if it is a change.
+    /// The line of the work tree's version, counted from 0, that `row` is,
+    /// or that it would be before if the work tree does not have it: a
+    /// line's, or the first of a hunk's.
+    pub fn worktree_line(&self, row: Row) -> Option<usize> {
+        let at = match row {
+            Row::Line(at) => at,
+            Row::Header(hunk) => self.hunks.get(hunk)?.lines.start,
+            Row::Other(_) => return None,
+        };
+        Some(self.lines[..at].iter().filter(|line| line.worktree).count())
+    }
+
+    /// The changes that `row`'s buttons are for: a hunk's, or a line's, if
+    /// it is a change.
     pub fn changes(&self, row: Row) -> Vec<usize> {
         let lines = match row {
             Row::Header(hunk) => self.hunks[hunk].lines.clone(),
@@ -456,9 +468,13 @@ fn hunks(lines: &[Line]) -> Vec<Hunk> {
                 .filter(|line| version(line))
                 .count()
         };
-        let (heads, worktrees) = (of(|line| line.head), of(|line| line.worktree));
+        let start = if of(|line| line.worktree) > 0 {
+            worktree
+        } else {
+            head
+        };
         hunks.push(Hunk {
-            header: format!("-{} +{}", span(head, heads), span(worktree, worktrees)),
+            header: (start + 1).to_string(),
             lines: range.clone(),
         });
         at = range.start;
@@ -466,21 +482,10 @@ fn hunks(lines: &[Line]) -> Vec<Hunk> {
     hunks
 }
 
-/// Where `count` lines start after `before` lines, and how many there are,
-/// as a unified diff says: the line before them if none, and the count
-/// left out if one.
-fn span(before: usize, count: usize) -> String {
-    match count {
-        0 => format!("{before},0"),
-        1 => format!("{}", before + 1),
-        _ => format!("{},{count}", before + 1),
-    }
-}
-
 /// What to show of `diffs`, unified diffs as git gives them: their hunks,
 /// without their files' headers, or for a binary file or a change of mode
-/// alone, all of each, as there are no hunks, each hunk's header as its
-/// line numbers alone. Each line is tagged as [`tags`] says.
+/// alone, all of each, as there are no hunks, each hunk's header as the
+/// number of the line it starts at. Each line is tagged as [`tags`] says.
 fn plain(diffs: &[&[u8]]) -> (String, Vec<Row>) {
     let text: Vec<String> = (diffs.iter())
         .map(|diff| super::hunks(&String::from_utf8_lossy(diff)))
@@ -501,11 +506,22 @@ fn plain(diffs: &[&[u8]]) -> (String, Vec<Row>) {
     (shown, tags.into_iter().map(Row::Other).collect())
 }
 
-/// A hunk's header, `line`, as its line numbers alone: `-60,6 +60,7` of
-/// `@@ -60,6 +60,7 @@ fn main() {`.
+/// A hunk's header, `line`, as the number of the line it starts at in the
+/// version it changes to, or the first it changes from if that has none of
+/// it: `60` of `@@ -60,6 +60,7 @@ fn main() {`.
 fn header(line: &str) -> String {
-    let ranges = line.trim_start_matches('@').trim_start();
-    ranges.split(" @").next().unwrap_or(ranges).to_owned()
+    let ranges: Vec<(&str, bool)> = (line.split_whitespace())
+        .skip(1)
+        .take_while(|word| !word.starts_with('@'))
+        .filter_map(|range| {
+            let range = range.get(1..)?;
+            let (start, count) = range.split_once(',').unwrap_or((range, "1"));
+            Some((start, count != "0"))
+        })
+        .collect();
+    let to = ranges.last().filter(|(_, any)| *any);
+    to.or(ranges.first())
+        .map_or_else(String::new, |(start, _)| (*start).to_owned())
 }
 
 #[cfg(test)]
@@ -554,9 +570,18 @@ mod tests {
         // b, B staged; d, D and e not.
         assert_eq!(staged, [true, true, false, false, false]);
         assert_eq!(model.hunks.len(), 1);
-        assert_eq!(model.hunks[0].header, "-1,4 +1,5");
+        assert_eq!(model.hunks[0].header, "1");
         assert_eq!(model.check(Row::Header(0)), Some(Check::Mixed));
         assert_eq!(model.check(Row::Line(0)), None);
+        // a b B c d D e: b is gone from the work tree, before B, its second
+        // line; d before D, its fourth.
+        let lines: Vec<Option<usize>> = (0..7)
+            .map(|at| model.worktree_line(Row::Line(at)))
+            .collect();
+        let at = |line| Some(line);
+        assert_eq!(lines, [at(0), at(1), at(1), at(2), at(3), at(3), at(4)]);
+        assert_eq!(model.worktree_line(Row::Header(0)), Some(0));
+        assert_eq!(model.worktree_line(Row::Other(None)), None);
     }
 
     #[test]
@@ -609,7 +634,7 @@ mod tests {
         untracked.index_mode = None;
         let model = Model::of(untracked).unwrap();
         assert_eq!(model.mode, "100755");
-        assert_eq!(model.hunks[0].header, "-0,0 +1,2");
+        assert_eq!(model.hunks[0].header, "1");
         assert_eq!(
             model.writes(&[0], Action::Stage).index,
             Content::Bytes(b"a\n".to_vec())
@@ -636,7 +661,7 @@ mod tests {
         let shown = Shown::of(diffs("", &unstaged));
         assert_eq!(
             shown.text,
-            "-1,2 +1,3\n a\n-b\n\\ No newline at end of file\n+b\n+c\n"
+            "1\n a\n-b\n\\ No newline at end of file\n+b\n+c\n"
         );
         assert_eq!(
             shown.rows,
@@ -666,7 +691,7 @@ mod tests {
             .iter()
             .map(|hunk| hunk.header.as_str())
             .collect();
-        assert_eq!(headers, ["-1,5 +1,5", "-15,6 +15,6"]);
+        assert_eq!(headers, ["1", "15"]);
     }
 
     #[test]
@@ -681,7 +706,7 @@ mod tests {
         conflicted.conflicted = true;
         let shown = Shown::of(conflicted);
         assert!(shown.model.is_none());
-        assert_eq!(shown.text, "-1,1 -1,1 +1,2\n- a\n -b\n++c\n");
+        assert_eq!(shown.text, "1\n- a\n -b\n++c\n");
         assert_eq!(shown.rows[0], Row::Other(Some("hunk")));
         assert_eq!(Shown::of(diffs("", "")).text, "");
     }
@@ -689,11 +714,12 @@ mod tests {
     #[test]
     fn headers_are_their_line_numbers() {
         assert_eq!(
-            header("@@ -60,6 +60,7 @@ fn main() -> glib::ExitCode {"),
-            "-60,6 +60,7"
+            header("@@ -60,6 +62,7 @@ fn main() -> glib::ExitCode {"),
+            "62"
         );
-        assert_eq!(header("@@@ -1,1 -1,1 +1,5 @@@"), "-1,1 -1,1 +1,5");
-        assert_eq!(header("@@ -1 +1 @@"), "-1 +1");
+        assert_eq!(header("@@@ -1,1 -1,1 +3,5 @@@"), "3");
+        assert_eq!(header("@@ -1 +1 @@"), "1");
+        assert_eq!(header("@@ -5,2 +4,0 @@"), "5");
     }
 }
 

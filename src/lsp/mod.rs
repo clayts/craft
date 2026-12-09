@@ -29,6 +29,7 @@ pub use actions::{Action, Origin, apply_edits, replace_all};
 use client::Client;
 pub use document::Document;
 use environment::Environment;
+pub use markdown::code_spans;
 pub use position::Encoding;
 use position::Shift;
 pub use status::Listener;

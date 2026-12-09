@@ -10,11 +10,11 @@ use std::time::Duration;
 
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
-use gtk::{gdk, gio, glib, graphene, pango};
+use gtk::{gdk, glib, graphene, pango};
 use lsp_types::DiagnosticSeverity;
 
 use crate::editor::{Editor, iter_at_point, line_end};
-use crate::lsp::{Action, Encoding};
+use crate::lsp::{Action, Encoding, code_spans};
 use crate::sidebar::diagnostics::severity_icon;
 use crate::ui::calls;
 
@@ -568,17 +568,17 @@ fn misspelling(
 /// correction of a word in `view`'s text.
 fn fix_button(fix: Fix, view: &sourceview::View) -> gtk::Button {
     let label = gtk::Label::builder()
-        .label(fix.title())
+        // What it quotes in backticks, as code.
+        .label(code_spans(&fix.title()))
+        .use_markup(true)
         .xalign(0.0)
         .wrap(true)
         .wrap_mode(pango::WrapMode::WordChar)
         .max_width_chars(80)
         .build();
     let content = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-    // Builder's hammer, which Craft bundles.
-    content.append(&gtk::Image::from_gicon(&gio::ThemedIcon::new(
-        "builder-build-symbolic",
-    )));
+    // A spanner, which Craft bundles.
+    content.append(&gtk::Image::from_icon_name("craft-fix-symbolic"));
     content.append(&label);
     let button = gtk::Button::builder()
         .child(&content)
@@ -647,7 +647,8 @@ fn problem(icon: &str, class: &str, message: &str) -> gtk::Box {
         .build();
     // Cut short, as a long message takes long to lay out.
     let message: String = message.chars().take(MESSAGE_CHARS).collect();
-    let text = label(&message, false);
+    // What it quotes in backticks, as code.
+    let text = label(&code_spans(&message), true);
     text.set_margin_start(6);
     text.set_hexpand(true);
     let row = gtk::Box::new(gtk::Orientation::Horizontal, 0);

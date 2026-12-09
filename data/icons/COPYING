@@ -8,9 +8,9 @@ the license at:
 
 See git commit's for authors and contributors to individual icons.
 
-vcs-stash-symbolic.svg, a box to stash in, and craft-discard-symbolic.svg, a
-cross for discarding changes, are Craft's own, under the GNU GPL, version 3 or
-later, as Craft is.
+vcs-stash-symbolic.svg, a box to stash in, craft-discard-symbolic.svg, a cross
+for discarding changes, and craft-fix-symbolic.svg, a spanner for fixes, are
+Craft's own, under the GNU GPL, version 3 or later, as Craft is.
 
 The exception is text-x-nix-symbolic.svg, the NixOS logo (the Nix snowflake),
 designed by Simon Frankau and revised by Tim Cuthbertson, from

@@ -10,7 +10,7 @@ use adw::prelude::*;
 use gtk::{gio, glib, pango};
 use lsp_types::{Diagnostic, DiagnosticSeverity, Range};
 
-use crate::lsp::{self, Encoding};
+use crate::lsp::{self, Encoding, code_spans};
 use crate::sidebar::listing::{self, list_item};
 use crate::sidebar::notices::{Notice, Notices};
 use crate::ui::{details, menu_on_click};
@@ -278,7 +278,8 @@ impl Parts {
     }
 
     /// Shows `message` as a problem's or a failure's: wrapped, and cut short
-    /// past a few lines, with as much as a tooltip holds of it.
+    /// past a few lines, with as much as a tooltip holds of it, what it
+    /// quotes in backticks in a monospace font.
     fn show_message(&self, message: &str) {
         let text = &self.text;
         text.set_wrap(true);
@@ -295,10 +296,10 @@ impl Parts {
             .flat_map(str::chars)
             .take(MESSAGE_CHARS)
             .collect();
-        // As text, not markup, as a row shown before may have been a file's.
-        text.set_text(&flowing);
+        // What it quotes in backticks, as code.
+        text.set_markup(&code_spans(&flowing));
         let whole: String = message.chars().take(TOOLTIP_CHARS).collect();
-        text.set_tooltip_text(Some(&whole));
+        text.set_tooltip_markup(Some(&code_spans(&whole)));
     }
 
     /// Shows `icon`, of the style `class`, or else a spinner, for work.

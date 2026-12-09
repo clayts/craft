@@ -2,6 +2,7 @@
 //! parts its rules separate, with headings and strong text in bold, code in
 //! a monospace font, and links to follow.
 
+use std::fmt::Write;
 use std::mem;
 
 use gtk::glib;
@@ -158,6 +159,43 @@ impl<F: Fn(&str, &str) -> String> Writer<'_, F> {
     }
 }
 
+/// `text`, a plain message such as a problem's, as Pango markup, with what
+/// it quotes between backticks, as servers quote code, in a monospace font,
+/// and without the backticks. A run of backticks quotes up to the next run
+/// as long, and stays as it is if there is none.
+pub fn code_spans(text: &str) -> String {
+    let mut markup = String::new();
+    let mut rest = text;
+    while let Some(start) = rest.find('`') {
+        markup.push_str(&glib::markup_escape_text(&rest[..start]));
+        let ticks = rest[start..].len() - rest[start..].trim_start_matches('`').len();
+        let fence = &rest[start..start + ticks];
+        let after = &rest[start + ticks..];
+        // The next run exactly as long.
+        let mut close = None;
+        let mut from = 0;
+        while let Some(at) = after[from..].find(fence) {
+            let at = from + at;
+            let run = after[at..].len() - after[at..].trim_start_matches('`').len();
+            if run == ticks {
+                close = Some(at);
+                break;
+            }
+            from = at + run;
+        }
+        if let Some(end) = close {
+            let code = glib::markup_escape_text(&after[..end]);
+            let _ = write!(markup, "<tt>{code}</tt>");
+            rest = &after[end + ticks..];
+        } else {
+            markup.push_str(fence);
+            rest = after;
+        }
+    }
+    markup.push_str(&glib::markup_escape_text(rest));
+    markup
+}
+
 /// `html` without its tags.
 fn without_tags(html: &str) -> String {
     let mut text = String::new();
@@ -184,6 +222,21 @@ mod tests {
                 glib::markup_escape_text(code.trim_end())
             )
         })
+    }
+
+    #[test]
+    fn messages_quote_code_in_backticks() {
+        let spans = super::code_spans;
+        assert_eq!(
+            spans("unused variable: `x` & `<T>`"),
+            "unused variable: <tt>x</tt> &amp; <tt>&lt;T&gt;</tt>"
+        );
+        assert_eq!(spans("``a`b`` and `c"), "<tt>a`b</tt> and `c");
+        assert_eq!(
+            spans("expected `;`, found `}`"),
+            "expected <tt>;</tt>, found <tt>}</tt>"
+        );
+        assert_eq!(spans("no code"), "no code");
     }
 
     #[test]

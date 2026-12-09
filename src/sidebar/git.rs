@@ -1,7 +1,7 @@
 //! The sidebar's page for git: the branch checked out, to switch from,
 //! fetching, pulling and pushing, what has changed, to look at, stage,
-//! unstage or discard, each clicked twice, and buttons to commit it, asking
-//! for a message, or discard it all.
+//! unstage, discard, clicked twice, or go to, and buttons to commit it,
+//! asking for a message, or discard it all.
 
 use std::cell::{Cell, RefCell};
 use std::ffi::OsString;
@@ -17,7 +17,8 @@ use crate::diff::Target;
 use crate::git::{self, Branch, Change, Status};
 use crate::sidebar::listing::{self, list_item};
 use crate::ui::{
-    DISCARD_ICON, Latest, Timer, click_twice, confirm, disarm, display_name, menu_on_click,
+    DISCARD_ICON, GO_TO_ICON, Latest, STAGE_ICON, Timer, UNSTAGE_ICON, click_twice, confirm,
+    disarm, display_name, menu_on_click,
 };
 use crate::window::Window;
 
@@ -1275,28 +1276,9 @@ fn kind(section: Section, change: &Change) -> (&'static str, &'static str, &'sta
     }
 }
 
-/// A menu item activating the page's `action` with the text `target`.
-fn item(label: &str, action: &str, target: Option<&str>) -> gio::MenuItem {
-    let item = gio::MenuItem::new(Some(label), None);
-    item.set_action_and_target_value(
-        Some(&format!("git.{action}")),
-        target.map(ToVariant::to_variant).as_ref(),
-    );
-    item
-}
-
-/// The menu of what can be done with `row`'s file, but show its changes,
-/// as clicking it does, or discard them, as its button does.
-fn row_menu(Row { change, .. }: &Row) -> gio::Menu {
-    let menu = gio::Menu::new();
-    let path = change.path.to_string_lossy();
-    menu.append_item(&item("Open File", "open", Some(path.as_ref())));
-    menu
-}
-
 /// Makes the rows of the changes: a letter for how a file has changed, its
-/// name and folder, a button to discard its changes, clicked twice, and a box
-/// to tick to stage it, or untick to unstage it.
+/// name and folder, and a group of buttons: to stage it, or unstage it, to
+/// discard its changes, clicked twice, and to go to it.
 fn factory() -> gtk::SignalListItemFactory {
     let factory = gtk::SignalListItemFactory::new();
     factory.connect_setup(|_, item| {
@@ -1311,11 +1293,10 @@ fn factory() -> gtk::SignalListItemFactory {
             .ellipsize(pango::EllipsizeMode::End)
             .use_markup(true)
             .build();
+        let stage = gtk::Button::new();
         let discard = gtk::Button::builder()
             .icon_name(DISCARD_ICON)
             .tooltip_text("Discard Changes")
-            .valign(gtk::Align::Center)
-            .css_classes(["discard"])
             .build();
         let shown = item.downgrade();
         click_twice(&discard, move |discard| {
@@ -1325,30 +1306,27 @@ fn factory() -> gtk::SignalListItemFactory {
             else {
                 return;
             };
-            let path = object
-                .borrow::<Row>()
-                .change
-                .path
+            let path = (object.borrow::<Row>().change.path)
                 .to_string_lossy()
                 .to_variant();
             let _ = discard.activate_action("git.discard", Some(&path));
         });
-        let check = gtk::CheckButton::builder()
-            .valign(gtk::Align::Center)
+        let go_to = gtk::Button::builder()
+            .icon_name(GO_TO_ICON)
+            .tooltip_text("Open File")
+            .action_name("git.open")
             .build();
+        let buttons = gtk::Box::builder()
+            .valign(gtk::Align::Center)
+            .css_classes(["linked", "change-buttons"])
+            .build();
+        buttons.append(&stage);
+        buttons.append(&discard);
+        buttons.append(&go_to);
         let content = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         content.append(&letter);
         content.append(&name);
-        content.append(&discard);
-        content.append(&check);
-        let shown = item.downgrade();
-        content.add_controller(menu_on_click(move |_| {
-            let object = shown
-                .upgrade()?
-                .item()
-                .and_downcast::<glib::BoxedAnyObject>()?;
-            Some(row_menu(&object.borrow::<Row>()))
-        }));
+        content.append(&buttons);
         item.set_child(Some(&content));
     });
     factory.connect_bind(|_, item| bind(list_item(item)));
@@ -1362,13 +1340,16 @@ fn bind(item: &gtk::ListItem) {
     };
     let letter = content.first_child();
     let name = letter.as_ref().and_then(gtk::Widget::next_sibling);
-    let discard = name.as_ref().and_then(gtk::Widget::next_sibling);
-    let check = discard.as_ref().and_then(gtk::Widget::next_sibling);
-    let (Some(letter), Some(name), Some(discard), Some(check)) = (
+    let buttons = name.as_ref().and_then(gtk::Widget::next_sibling);
+    let stage = buttons.as_ref().and_then(gtk::Widget::first_child);
+    let discard = stage.as_ref().and_then(gtk::Widget::next_sibling);
+    let go_to = discard.as_ref().and_then(gtk::Widget::next_sibling);
+    let (Some(letter), Some(name), Some(stage), Some(discard), Some(go_to)) = (
         letter.and_downcast::<gtk::Label>(),
         name.and_downcast::<gtk::Label>(),
+        stage.and_downcast::<gtk::Button>(),
         discard.and_downcast::<gtk::Button>(),
-        check.and_downcast::<gtk::CheckButton>(),
+        go_to.and_downcast::<gtk::Button>(),
     ) else {
         return;
     };
@@ -1390,21 +1371,21 @@ fn bind(item: &gtk::ListItem) {
         Some(from) => format!("{path}, renamed from {}", from.to_string_lossy()),
         None => path.clone(),
     }));
-    // A conflict is resolved, not discarded.
+    let target = path.to_variant();
+    // What staging does, as it is staged or not: a conflict is resolved,
+    // and not discarded.
+    let (icon, tooltip, action) = match section {
+        Section::Staged => (UNSTAGE_ICON, "Unstage", "git.unstage"),
+        Section::Conflicts => ("object-select-symbolic", "Mark Resolved", "git.stage"),
+        Section::Changes => (STAGE_ICON, "Stage", "git.stage"),
+    };
+    stage.set_icon_name(icon);
+    stage.set_tooltip_text(Some(tooltip));
+    stage.set_action_target_value(Some(&target));
+    stage.set_action_name(Some(action));
     disarm(&discard);
     discard.set_visible(*section != Section::Conflicts);
-    // Whether the box is ticked, and what unticking or ticking it does.
-    let (ticked, tooltip, action) = match section {
-        Section::Staged => (true, "Unstage", "git.unstage"),
-        Section::Conflicts => (false, "Mark Resolved", "git.stage"),
-        Section::Changes => (false, "Stage", "git.stage"),
-    };
-    // Ticked as it is before it does anything again.
-    check.set_action_name(None);
-    check.set_active(ticked);
-    check.set_tooltip_text(Some(tooltip));
-    check.set_action_target_value(Some(&path.to_variant()));
-    check.set_action_name(Some(action));
+    go_to.set_action_target_value(Some(&target));
 }
 
 /// Shows how the file of the row at `position` in `list` has changed.

@@ -220,30 +220,16 @@ headerbar.toggles > windowhandle > box {
   background-color: alpha(@view_bg_color, 0.8);
 }
 
-/* A button clicked once, which does what it does, such as discarding
-   changes, if clicked again: filled in red, its text and icon white. */
-button.armed {
-  color: @destructive_fg_color;
-  background-color: @destructive_bg_color;
-}
-
-button.armed:hover {
-  background-image: image(alpha(currentColor, 0.1));
-}
-
-button.armed:active {
-  background-image: image(alpha(black, 0.2));
-}
-
-/* A button to discard changes, beside each changed file: smaller than a
-   button usually is, to fit its row. The diff tab's, which it draws, takes
-   its colour as it is clicked once from here. */
-button.discard {
+/* The buttons beside each changed file, to stage or unstage it, discard
+   its changes and go to it: smaller than buttons usually are, to fit its
+   row. The diff tab's, which it draws, take their colour as one to discard
+   is clicked once from here: a destructive button's. */
+.change-buttons > button {
   min-width: 20px;
   min-height: 20px;
   padding: 2px;
 }
 
 .diff-discard {
-  color: @destructive_bg_color;
+  color: @destructive_color;
 }
