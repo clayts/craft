@@ -1,9 +1,12 @@
-//! Searching a project's files on another thread, as `GtkSourceView`
+//! Searching a project's files on other threads, as `GtkSourceView`
 //! searches a file.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::io::Read;
+use std::num::NonZero;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering::Relaxed;
+use std::sync::atomic::{AtomicBool, AtomicUsize};
 use std::{fs, thread};
 
 use futures_channel::mpsc;
@@ -117,42 +120,86 @@ pub enum Found {
     All(Vec<PathBuf>),
 }
 
-/// Searches the files under `root` for `query` on another thread, but for
-/// those git ignores and binary ones, in the order of their paths. Sends each
-/// file's matches in turn, and each file in `open` unsearched, then all the
-/// files, unless what it sends to is dropped, or more than [`LIMIT`] matches
-/// are found, first.
+/// Searches the files under `root` for `query` on other threads, one for
+/// each core, but for those git ignores and binary ones. Sends each file's
+/// matches in turn, in the order of their paths, and each file in `open`
+/// unsearched, then all the files, unless what it sends to is dropped, or
+/// more than [`LIMIT`] matches are found, first.
 pub fn scan(root: PathBuf, query: Query, open: HashSet<PathBuf>) -> mpsc::UnboundedReceiver<Found> {
     let (sender, receiver) = mpsc::unbounded();
     thread::spawn(move || {
-        let Ok(regex) = query.regex() else {
+        if query.regex().is_err() {
             return;
-        };
-        let files = project_files(&root);
-        let mut count = 0;
-        for path in &files {
-            if sender.is_closed() || count > LIMIT {
-                return;
-            }
-            let hits = if open.contains(path) {
-                None
-            } else {
-                let Some(text) = read(path) else {
-                    continue;
-                };
-                let hits = hits(&regex, text.as_gstr(), LIMIT + 1 - count);
-                if hits.is_empty() {
-                    continue;
-                }
-                count += hits.len();
-                Some(hits)
-            };
-            let path = path.clone();
-            if sender.unbounded_send(Found::File { path, hits }).is_err() {
-                return;
-            }
         }
-        sender.unbounded_send(Found::All(files)).ok();
+        let files = project_files(&root);
+        let next = AtomicUsize::new(0);
+        let stop = AtomicBool::new(false);
+        let (done, results) = std::sync::mpsc::channel();
+        let workers = thread::available_parallelism().map_or(1, NonZero::get);
+        let finished = thread::scope(|scope| {
+            for _ in 0..workers {
+                let done = done.clone();
+                let (files, open, next, stop, query, sender) =
+                    (&files, &open, &next, &stop, &query, &sender);
+                scope.spawn(move || {
+                    let Ok(regex) = query.regex() else {
+                        return;
+                    };
+                    while !stop.load(Relaxed) && !sender.is_closed() {
+                        let index = next.fetch_add(1, Relaxed);
+                        let Some(path) = files.get(index) else {
+                            return;
+                        };
+                        // `None` for a file with no matches, `Some(None)` for
+                        // one open in a tab, to be searched there.
+                        let found = if open.contains(path) {
+                            Some(None)
+                        } else {
+                            read(path)
+                                .map(|text| hits(&regex, text.as_gstr(), LIMIT + 1))
+                                .filter(|hits| !hits.is_empty())
+                                .map(Some)
+                        };
+                        if done.send((index, found)).is_err() {
+                            return;
+                        }
+                    }
+                });
+            }
+            drop(done);
+            // Each file's matches, sent in order, as they may come out of it.
+            let mut waiting = BTreeMap::new();
+            let (mut emitted, mut count) = (0, 0);
+            for (index, found) in results {
+                waiting.insert(index, found);
+                while let Some(found) = waiting.remove(&emitted) {
+                    if sender.is_closed() || count > LIMIT {
+                        stop.store(true, Relaxed);
+                        return false;
+                    }
+                    let path = files[emitted].clone();
+                    emitted += 1;
+                    let hits = match found {
+                        None => continue,
+                        Some(None) => None,
+                        Some(Some(mut hits)) => {
+                            hits.truncate(LIMIT + 1 - count);
+                            count += hits.len();
+                            Some(hits)
+                        }
+                    };
+                    if sender.unbounded_send(Found::File { path, hits }).is_err() {
+                        stop.store(true, Relaxed);
+                        return false;
+                    }
+                }
+            }
+            // Unless a worker stopped short, as for a search cancelled.
+            emitted == files.len()
+        });
+        if finished {
+            sender.unbounded_send(Found::All(files)).ok();
+        }
     });
     receiver
 }
@@ -312,7 +359,7 @@ mod tests {
 
     use gtk::glib;
 
-    use super::{Hit, Lines, Query, add_files, hits, markup};
+    use super::{Found, Hit, LIMIT, Lines, Query, add_files, hits, markup, scan};
 
     fn query(text: &str, case_sensitive: bool, whole_words: bool, regex: bool) -> Query {
         Query {
@@ -352,6 +399,63 @@ mod tests {
             files,
             [".hidden", "a/c.txt", "b.txt"].map(|file| root.join(file))
         );
+    }
+
+    /// What `scan` sends for `query` in `root`, with `open` files.
+    fn scanned(root: &std::path::Path, query: &Query, open: &[&str]) -> Vec<Found> {
+        use futures_util::StreamExt;
+        let open = open.iter().map(|file| root.join(file)).collect();
+        let found = scan(root.to_owned(), query.clone(), open);
+        glib::MainContext::new().block_on(found.collect())
+    }
+
+    #[test]
+    fn scans_send_files_in_order_and_stop_past_the_limit() {
+        let root = std::env::temp_dir().join(format!("craft-scan-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        for n in 0..200 {
+            let text = if n % 3 == 0 { "x\ny x\n" } else { "y\n" };
+            fs::write(root.join(format!("{n:03}.txt")), text).unwrap();
+        }
+        fs::write(root.join("binary"), b"x\0").unwrap();
+        let found = scanned(&root, &query("x", true, false, false), &["001.txt"]);
+        let (files, all): (Vec<_>, Vec<_>) = found
+            .iter()
+            .partition(|found| matches!(found, Found::File { .. }));
+        let names: Vec<String> = (files.iter())
+            .map(|found| match found {
+                Found::File { path, hits } => {
+                    let name = path.file_name().unwrap().to_string_lossy().into_owned();
+                    assert_eq!(
+                        hits.as_ref().map(Vec::len),
+                        (name != "001.txt").then_some(2)
+                    );
+                    name
+                }
+                Found::All(_) => unreachable!(),
+            })
+            .collect();
+        let mut expected: Vec<String> = (0..200)
+            .filter(|n| n % 3 == 0 || *n == 1)
+            .map(|n| format!("{n:03}.txt"))
+            .collect();
+        expected.sort();
+        assert_eq!(names, expected);
+        assert!(matches!(all[..], [Found::All(files)] if files.len() == 201));
+        // Past the limit, files stop coming, and so does the list of all.
+        let many = format!("{}\n", "x ".repeat(LIMIT / 4));
+        for n in 0..10 {
+            fs::write(root.join(format!("{n:03}.txt")), &many).unwrap();
+        }
+        let found = scanned(&root, &query("x", true, false, false), &[]);
+        fs::remove_dir_all(&root).unwrap();
+        let counts: Vec<usize> = (found.iter())
+            .map(|found| match found {
+                Found::File { hits, .. } => hits.as_ref().unwrap().len(),
+                Found::All(_) => panic!("the list of all came past the limit"),
+            })
+            .collect();
+        assert_eq!(counts, [LIMIT / 4, LIMIT / 4, LIMIT / 4, LIMIT / 4, 1]);
     }
 
     #[test]

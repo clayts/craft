@@ -2,6 +2,8 @@
 //! what git ignores. Each row has a menu to rename or trash its file.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use adw::prelude::*;
@@ -448,14 +450,30 @@ pub fn icon_for(name: &str) -> gio::ThemedIcon {
 /// The symbolic icon for the kind of file `info` describes: GNOME Builder's,
 /// picked as Builder picks it, or else Craft's for its language, or else the
 /// icon theme's, or else a text file's, which code most often is.
+/// Each is found once, by its file's name and kind, as rows are bound
+/// again and again while the tree scrolls.
 fn icon(info: &gio::FileInfo) -> gio::ThemedIcon {
+    thread_local! {
+        static FOUND: RefCell<HashMap<(PathBuf, glib::GString), gio::ThemedIcon>> =
+            RefCell::default();
+    }
     let name = info.name();
-    let mut kind = info
+    let kind = info
         .attribute_string(gio::FILE_ATTRIBUTE_STANDARD_FAST_CONTENT_TYPE)
         .unwrap_or_default();
+    let key = (name, kind);
+    if let Some(icon) = FOUND.with_borrow(|found| found.get(&key).cloned()) {
+        return icon;
+    }
+    let icon = find_icon(&key.0, key.1.clone());
+    FOUND.with_borrow_mut(|found| found.insert(key, icon.clone()));
+    icon
+}
+
+fn find_icon(name: &Path, mut kind: glib::GString) -> gio::ThemedIcon {
     // GIO says only that an empty file is empty, which its name says more of.
     if kind == "application/x-zerosize" {
-        kind = gio::content_type_guess(Some(&name), None).0;
+        kind = gio::content_type_guess(Some(name), None).0;
     }
     // Leaving out the full-colour names GIO gives as later choices.
     let theirs = gio::content_type_get_symbolic_icon(&kind)
