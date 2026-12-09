@@ -495,96 +495,6 @@ fn parse_branches(out: &str) -> Vec<Branch> {
     local
 }
 
-/// A commit, as a list of them shows it.
-#[derive(Debug, PartialEq)]
-pub struct Commit {
-    /// Its hash, in full.
-    pub hash: String,
-    /// Its hash, as short as git makes it.
-    pub short: String,
-    /// The first line of its message.
-    pub subject: String,
-    /// Who wrote it, and how long ago.
-    pub by: String,
-}
-
-/// The latest commits, up to `count`, that `rev`, such as a branch, has, the
-/// newest first, in the work tree at `top`.
-pub async fn commits(top: &Path, rev: &str, count: usize) -> Result<Vec<Commit>, String> {
-    let out = run(
-        top,
-        [
-            "log",
-            "--no-color",
-            &format!("--max-count={count}"),
-            "--format=%H%x1f%h%x1f%an, %ar%x1f%s",
-            rev,
-            "--",
-        ],
-    )
-    .await?;
-    Ok(parse_commits(&String::from_utf8_lossy(&out)))
-}
-
-/// The commits that `git log` lists in `out`, as [`commits`] asks.
-fn parse_commits(out: &str) -> Vec<Commit> {
-    out.lines()
-        .filter_map(|line| {
-            let mut fields = line.splitn(4, '\x1f');
-            Some(Commit {
-                hash: fields.next()?.to_owned(),
-                short: fields.next()?.to_owned(),
-                by: fields.next()?.to_owned(),
-                subject: fields.next()?.to_owned(),
-            })
-        })
-        .collect()
-}
-
-/// The branch last checked out in the work tree at `top`, as git recalls,
-/// or else one that has the commit checked out, if any.
-pub async fn last_branch(top: &Path) -> Option<String> {
-    for back in 1..=10 {
-        let Ok(out) = run(
-            top,
-            [
-                "rev-parse",
-                "--symbolic-full-name",
-                &format!("@{{-{back}}}"),
-            ],
-        )
-        .await
-        else {
-            break;
-        };
-        let out = String::from_utf8_lossy(&out);
-        if let Some(branch) = out.trim().strip_prefix("refs/heads/") {
-            return Some(branch.to_owned());
-        }
-    }
-    let out = run(
-        top,
-        [
-            "for-each-ref",
-            "--format=%(refname:lstrip=2)",
-            "--contains",
-            "HEAD",
-            "refs/heads",
-        ],
-    )
-    .await
-    .ok()?;
-    let out = String::from_utf8_lossy(&out);
-    out.lines().next().map(str::to_owned)
-}
-
-/// The message of the last commit in the work tree at `top`, if there is
-/// one.
-pub async fn last_message(top: &Path) -> Option<String> {
-    let out = run(top, ["log", "-1", "--format=%B"]).await.ok()?;
-    Some(String::from_utf8_lossy(&out).trim().to_owned()).filter(|message| !message.is_empty())
-}
-
 /// The remote to push the work tree at `top`'s branches to, if it has any:
 /// `origin`, or else its first.
 pub async fn remote(top: &Path) -> Result<Option<String>, String> {
@@ -606,8 +516,7 @@ mod tests {
     use gtk::glib;
 
     use super::{
-        Branch, Change, Commit, Status, check_ignore, failure, files, parse_branches,
-        parse_commits, parse_status,
+        Branch, Change, Status, check_ignore, failure, files, parse_branches, parse_status,
     };
 
     /// What git says it ignores of `paths`, all in `folder`.
@@ -737,29 +646,6 @@ mod tests {
                 branch("feature", false, false),
                 branch("main", true, false),
                 branch("origin/fix", false, true),
-            ]
-        );
-    }
-
-    #[test]
-    fn commits_say_who_and_what() {
-        let out = "abc123\x1fabc\x1fAda, 2 days ago\x1fFix\x1fthe thing\n\
-                   def456\x1fdef\x1fBob, 1 year ago\x1f\n";
-        assert_eq!(
-            parse_commits(out),
-            [
-                Commit {
-                    hash: "abc123".to_owned(),
-                    short: "abc".to_owned(),
-                    subject: "Fix\x1fthe thing".to_owned(),
-                    by: "Ada, 2 days ago".to_owned(),
-                },
-                Commit {
-                    hash: "def456".to_owned(),
-                    short: "def".to_owned(),
-                    subject: String::new(),
-                    by: "Bob, 1 year ago".to_owned(),
-                },
             ]
         );
     }

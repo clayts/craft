@@ -1,5 +1,5 @@
-//! The sidebar's page for git: the branch checked out, to switch from, its
-//! commits, to check one out, fetching, pulling and pushing, what has
+//! The sidebar's page for git: the branch checked out, to switch from,
+//! fetching, pulling and pushing, what has
 //! changed, to look at, stage, unstage or discard, and a message to commit
 //! it with.
 
@@ -14,7 +14,7 @@ use adw::prelude::*;
 use gtk::{gio, glib, pango};
 
 use crate::diff::Target;
-use crate::git::{self, Branch, Change, Commit, Status};
+use crate::git::{self, Branch, Change, Status};
 use crate::sidebar::listing::{self, list_item};
 use crate::ui::{Latest, Timer, display_name, menu_on_click};
 use crate::window::Window;
@@ -22,9 +22,6 @@ use crate::window::Window;
 /// How long after git's own files change the page asks git again, so that a
 /// burst of changes, as committing makes, asks once.
 const SETTLE: Duration = Duration::from_millis(200);
-
-/// How many of a branch's commits its list shows.
-const COMMITS: usize = 100;
 
 /// Which of the lists of changed files, in the order they show, a file is
 /// in.
@@ -73,15 +70,6 @@ struct Inner {
     composer: gtk::Box,
     /// The button to commit every change, or those staged.
     commit: gtk::Button,
-    /// The button for the branch's commits, which says which is checked
-    /// out, and its label, for that commit.
-    last: gtk::MenuButton,
-    last_label: gtk::Label,
-    /// The popover listing the branch's commits, closed as git sets to work.
-    commits: gtk::Popover,
-    /// The branch last checked out, whose commits are listed while one of
-    /// them is checked out rather than it.
-    last_branch: Rc<RefCell<Option<String>>>,
     /// The branch checked out, on the button for switching.
     branch: gtk::Label,
     /// How many commits there are to pull, and to push.
@@ -107,18 +95,15 @@ impl Default for Git {
 
         let (none, init) = none_page();
 
-        // The branch, the last commit, and fetching, or a spinner.
+        // The branch, and fetching, or a spinner.
         let (popover, branch_list) = branch_popover(&actions);
         let (branches, branch) = branch_button(&popover);
-        let (commits, commit_list) = commit_popover();
-        let (last, last_label) = commit_button(&commits);
         let (fetch, _) = sync_button("view-refresh-symbolic", "Fetch", "git.fetch");
         let fetching = gtk::Stack::new();
         fetching.add_named(&fetch, Some("fetch"));
         fetching.add_named(&adw::Spinner::new(), Some("busy"));
         let top_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         top_row.append(&branches);
-        top_row.append(&last);
         top_row.append(&fetching);
 
         let (sync, (pull, behind), (push, ahead)) = sync_row();
@@ -175,10 +160,6 @@ impl Default for Git {
             message,
             composer: composer.clone(),
             commit,
-            last,
-            last_label,
-            commits: commits.clone(),
-            last_branch: Rc::default(),
             branch,
             behind,
             ahead,
@@ -199,16 +180,11 @@ impl Default for Git {
             inner,
             move |_| inner.update_actions()
         ));
-        // The branches, and commits, are listed anew as they show.
+        // The branches are listed anew as they show.
         popover.connect_show(glib::clone!(
             #[weak]
             inner,
             move |_| inner.list_branches(&branch_list)
-        ));
-        commits.connect_show(glib::clone!(
-            #[weak]
-            inner,
-            move |_| inner.list_commits(&commit_list)
         ));
         // Asked again as it shows, as it is not while hidden.
         inner.widget.connect_map(glib::clone!(
@@ -230,7 +206,6 @@ impl Git {
     pub fn set_root(&self, root: &gio::File) {
         let inner = &self.0;
         inner.root.replace(root.path());
-        inner.last_branch.take();
         inner.top.take();
         inner.monitor.take();
         inner.refresh();
@@ -259,41 +234,6 @@ impl Inner {
         });
     }
 
-    /// Lists the commits of the branch, or the one last checked out, in
-    /// `list`, in place of those before.
-    fn list_commits(&self, list: &gtk::ListBox) {
-        let Some(top) = self.top.borrow().clone() else {
-            return;
-        };
-        let known = self.last_branch.borrow().clone();
-        let (head, detached) = {
-            let status = self.status.borrow();
-            (status.commit.clone(), status.branch.is_none())
-        };
-        let last_branch = self.last_branch.clone();
-        let list = list.downgrade();
-        glib::spawn_future_local(async move {
-            // If not known, as the page did not show before it was checked
-            // out, the one git recalls.
-            let branch = match known {
-                Some(branch) => Some(branch),
-                None if detached => git::last_branch(&top).await,
-                None => None,
-            };
-            if branch.is_some() {
-                last_branch.replace(branch.clone());
-            }
-            let rev = branch.as_deref().unwrap_or("HEAD");
-            let commits = git::commits(&top, rev, COMMITS).await.unwrap_or_default();
-            if let Some(list) = list.upgrade() {
-                list.remove_all();
-                // Its newest, checked out, is the branch itself again.
-                let tip = branch.filter(|_| detached);
-                fill_commits(&list, &commits, head.as_deref(), tip.as_deref());
-            }
-        });
-    }
-
     fn window(&self) -> Option<Window> {
         self.widget.root().and_downcast()
     }
@@ -309,10 +249,7 @@ impl Inner {
         self.refreshing.run(async move {
             let found = match git::work_tree(&root).await {
                 Ok(Some((top, dir))) => match git::status(&top).await {
-                    Ok(status) => {
-                        let last = git::last_message(&top).await;
-                        Ok(Some((top, dir, status, last)))
-                    }
+                    Ok(status) => Ok(Some((top, dir, status))),
                     Err(err) => Err(err),
                 },
                 Ok(None) => Ok(None),
@@ -322,9 +259,7 @@ impl Inner {
                 return;
             };
             match found {
-                Ok(Some((top, dir, status, last))) => {
-                    inner.show_status(&top, &dir, status, last.as_deref());
-                }
+                Ok(Some((top, dir, status))) => inner.show_status(&top, &dir, status),
                 Ok(None) => inner.show_none("The project is not in a git repository.", true),
                 Err(err) => inner.show_none(&err, false),
             }
@@ -342,8 +277,8 @@ impl Inner {
     }
 
     /// Shows the state, `status`, of the work tree at `top`, watching its git
-    /// directory, `dir`, and the last commit's message, `last`.
-    fn show_status(self: &Rc<Self>, top: &Path, dir: &Path, status: Status, last: Option<&str>) {
+    /// directory, `dir`.
+    fn show_status(self: &Rc<Self>, top: &Path, dir: &Path, status: Status) {
         self.watch(dir);
         let moved = self.top.borrow().as_deref() != Some(top);
         self.top.replace(Some(top.to_owned()));
@@ -354,15 +289,6 @@ impl Inner {
                 (None, Some(_)) => "Detached".to_owned(),
                 (None, None) => "No Branch".to_owned(),
             });
-        if let Some(branch) = &status.branch {
-            self.last_branch.replace(Some(branch.clone()));
-        }
-        self.last_label
-            .set_label(status.commit.as_deref().unwrap_or("No Commits"));
-        self.last.set_tooltip_text(Some(
-            last.and_then(|last| last.lines().next())
-                .unwrap_or("Commits"),
-        ));
         for (label, count) in [(&self.behind, status.behind), (&self.ahead, status.ahead)] {
             label.set_label(&count.to_string());
             label.set_visible(count > 0);
@@ -424,7 +350,7 @@ impl Inner {
         let state = State::of(&self.status.borrow());
         let committed = self.status.borrow().commit.is_some();
         let written = !message(&self.message).is_empty();
-        self.commit.set_label(if state.staged_only() {
+        self.commit.set_label(if state.staged {
             "Commit _Staged"
         } else {
             "Commit _All"
@@ -472,7 +398,6 @@ impl Inner {
             return;
         }
         self.branches.popdown();
-        self.commits.popdown();
         self.update_actions();
         let inner = Rc::downgrade(self);
         glib::spawn_future_local(async move {
@@ -563,8 +488,8 @@ impl Inner {
         self.run("Push", task, |inner| inner.toast("Pushed"));
     }
 
-    /// Commits with the message written what is staged, or unless only
-    /// some changes are, every change, staging it first.
+    /// Commits with the message written what is staged, or if nothing is,
+    /// every change, staging it first.
     fn commit(self: &Rc<Self>) {
         let Some(top) = self.top.borrow().clone() else {
             return;
@@ -573,7 +498,7 @@ impl Inner {
         if written.is_empty() {
             return;
         }
-        let all = !State::of(&self.status.borrow()).staged_only();
+        let all = !State::of(&self.status.borrow()).staged;
         let task = glib::clone!(
             #[strong]
             written,
@@ -779,7 +704,7 @@ fn add_actions(inner: &Rc<Inner>) {
     let plain: [(&str, Activate); 10] = [
         ("init", Inner::init),
         ("fetch", |inner| {
-            inner.git("Fetch", ["fetch", "--all", "--quiet"], |inner| {
+            inner.git("Fetch", ["fetch", "--all", "--prune", "--quiet"], |inner| {
                 inner.toast("Fetched");
             });
         }),
@@ -810,7 +735,7 @@ fn add_actions(inner: &Rc<Inner>) {
         ));
         inner.actions.add_action(&action);
     }
-    let with_text: [(&str, ActivateWith); 10] = [
+    let with_text: [(&str, ActivateWith); 9] = [
         ("diff", |inner, path| inner.diff(path, false)),
         ("diff-staged", |inner, path| inner.diff(path, true)),
         ("stage", |inner, path| inner.stage(path, false)),
@@ -823,10 +748,6 @@ fn add_actions(inner: &Rc<Inner>) {
         ("track", |inner, branch| {
             let args = ["switch", "--quiet", "--track", branch];
             inner.git("Switch Branch", args, |_| {});
-        }),
-        ("checkout", |inner, commit| {
-            let args = ["switch", "--quiet", "--detach", commit];
-            inner.git("Check Out Commit", args, |_| {});
         }),
         ("create-branch", |inner, branch| {
             let args = ["switch", "--quiet", "--create", branch];
@@ -1005,11 +926,6 @@ impl State {
             conflicted: changes.iter().any(|change| change.conflicted),
         }
     }
-
-    /// Whether only some changes are staged, to commit alone.
-    fn staged_only(self) -> bool {
-        self.staged && self.unstaged
-    }
 }
 
 /// The row of buttons for pulling and pushing, with their counts, for the
@@ -1067,83 +983,6 @@ fn sync_button(icon: &str, tooltip: &str, action: &str) -> (gtk::Button, gtk::La
         .action_name(action)
         .build();
     (button, count)
-}
-
-/// The button showing the commit checked out, with `popover`, listing the
-/// branch's, and its label, for the commit.
-fn commit_button(popover: &gtk::Popover) -> (gtk::MenuButton, gtk::Label) {
-    let label = gtk::Label::builder().css_classes(["numeric"]).build();
-    let content = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-    content.append(&label);
-    content.append(&gtk::Image::from_icon_name("pan-down-symbolic"));
-    let button = gtk::MenuButton::builder()
-        .child(&content)
-        .tooltip_text("Commits")
-        .popover(popover)
-        .build();
-    (button, label)
-}
-
-/// The popover listing the branch's commits, to check one out. Returns it
-/// and its list, for the commits.
-fn commit_popover() -> (gtk::Popover, gtk::ListBox) {
-    let list = gtk::ListBox::builder()
-        .selection_mode(gtk::SelectionMode::None)
-        .css_classes(["navigation-sidebar"])
-        .build();
-    let scrolled = gtk::ScrolledWindow::builder()
-        .child(&list)
-        .hscrollbar_policy(gtk::PolicyType::Never)
-        .max_content_height(320)
-        .propagate_natural_height(true)
-        .build();
-    let content = gtk::Box::builder()
-        .orientation(gtk::Orientation::Vertical)
-        .spacing(6)
-        .width_request(280)
-        .build();
-    content.append(&scrolled);
-    (gtk::Popover::builder().child(&content).build(), list)
-}
-
-/// Lists `commits` in `list`, the one checked out, `head`, marked, each
-/// checking it out, but for the newest, which, if `tip` names the branch it
-/// is the newest of, checks out the branch again.
-fn fill_commits(list: &gtk::ListBox, commits: &[Commit], head: Option<&str>, tip: Option<&str>) {
-    for (index, commit) in commits.iter().enumerate() {
-        let current = head.is_some_and(|head| commit.hash.starts_with(head));
-        let check = gtk::Image::builder()
-            .icon_name("object-select-symbolic")
-            .opacity(if current { 1.0 } else { 0.0 })
-            .build();
-        let hash = gtk::Label::builder()
-            .label(&commit.short)
-            .css_classes(["numeric", "dim-label"])
-            .build();
-        let subject = gtk::Label::builder()
-            .label(&commit.subject)
-            .xalign(0.0)
-            .hexpand(true)
-            .ellipsize(pango::EllipsizeMode::End)
-            .build();
-        let content = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        content.append(&check);
-        content.append(&hash);
-        content.append(&subject);
-        let row = gtk::ListBoxRow::builder()
-            .child(&content)
-            .tooltip_text(format!("{}\n{}", commit.subject, commit.by))
-            .build();
-        if !current {
-            let (action, target) = match tip {
-                Some(branch) if index == 0 => ("git.switch", branch),
-                _ => ("git.checkout", commit.hash.as_str()),
-            };
-            row.set_action_name(Some(action));
-            row.set_action_target_value(Some(&target.to_variant()));
-        }
-        list.append(&row);
-    }
 }
 
 /// The menu for stashing changes, and taking them back, keeping the stash or

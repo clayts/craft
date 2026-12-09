@@ -14,7 +14,7 @@ use adw::prelude::*;
 use gtk::{gdk, glib};
 
 /// How narrow the sidebar can be dragged to be, in pixels.
-const MIN_WIDTH: f64 = 240.0;
+const MIN_WIDTH: f64 = 180.0;
 
 /// How much of the window's width the sidebar can be dragged to take.
 const MAX_WIDTH: f64 = 0.6;
