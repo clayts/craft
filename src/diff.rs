@@ -221,12 +221,9 @@ impl Diff {
         let scrolled = imp.view.vadjustment().map(|adjustment| adjustment.value());
         let buffer = &imp.buffer;
         buffer.set_text(&text);
-        for (line, text) in (0..).zip(text.lines()) {
-            let tag = match text.as_bytes().first() {
-                Some(b'+') => "added",
-                Some(b'-') => "removed",
-                Some(b'@') => "hunk",
-                _ => continue,
+        for (line, tag) in (0..).zip(tags(&text)) {
+            let Some(tag) = tag else {
+                continue;
             };
             let (Some(start), Some(mut end)) =
                 (buffer.iter_at_line(line), buffer.iter_at_line(line))
@@ -256,9 +253,64 @@ fn hunks(diff: &str) -> String {
     }
 }
 
+/// The tag for each line of `hunks`: `hunk` for their headers, and `added`
+/// or `removed` for lines added or removed, as their markers say. A file in
+/// conflict has a combined diff, with a column of markers for each version
+/// merged, as many as the `@` its headers start with, less one, and a line
+/// counts as removed or added if any column says so.
+fn tags(hunks: &str) -> Vec<Option<&'static str>> {
+    let mut columns = 1;
+    (hunks.lines())
+        .map(|line| {
+            let ats = line.bytes().take_while(|&byte| byte == b'@').count();
+            if ats >= 2 {
+                columns = ats - 1;
+                return Some("hunk");
+            }
+            let markers = &line.as_bytes()[..columns.min(line.len())];
+            if markers.contains(&b'-') {
+                Some("removed")
+            } else if markers.contains(&b'+') {
+                Some("added")
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
-    use super::hunks;
+    use super::{hunks, tags};
+
+    #[test]
+    fn lines_are_marked_in_every_column() {
+        let diff = "@@ -1,2 +1,2 @@\n-old\n+new\n same\n-+odd\n";
+        assert_eq!(
+            tags(diff),
+            [
+                Some("hunk"),
+                Some("removed"),
+                Some("added"),
+                None,
+                Some("removed")
+            ]
+        );
+        let combined = "@@@ -1,1 -1,1 +1,5 @@@\n- test 2\n -test 1\n++<<<<<<< HEAD\n \
+                        +ours\n+ theirs\n  both\n";
+        assert_eq!(
+            tags(combined),
+            [
+                Some("hunk"),
+                Some("removed"),
+                Some("removed"),
+                Some("added"),
+                Some("added"),
+                Some("added"),
+                None,
+            ]
+        );
+    }
 
     #[test]
     fn hunks_leave_out_headers() {

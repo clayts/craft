@@ -245,7 +245,7 @@ impl Inner {
         let inner = Rc::downgrade(self);
         self.refreshing.run(async move {
             let found = match git::work_tree(&root).await {
-                Ok(Some((top, dir))) => match git::status(&top).await {
+                Ok(Some((top, dir))) => match git::status(&top, &dir).await {
                     Ok(status) => Ok(Some((top, dir, status))),
                     Err(err) => Err(err),
                 },
@@ -301,6 +301,13 @@ impl Inner {
         self.push.set_tooltip_text(Some(
             &upstream.map_or("Push".to_owned(), |upstream| format!("Push to {upstream}")),
         ));
+        // A merge just begun, with the message git suggests, unless another
+        // is written.
+        if let Some(suggested) = (status.merge.as_deref())
+            .filter(|_| self.status.borrow().merge.is_none() && message(&self.message).is_empty())
+        {
+            self.message.set_text(suggested);
+        }
         if moved || *self.status.borrow() != status {
             let rows = rows(&gio::File::for_path(top), &status);
             self.rows.splice(0, self.rows.n_items(), &rows);
@@ -353,11 +360,14 @@ impl Inner {
         let written = !message(&self.message).is_empty();
         self.commit.set_label(if state.staged {
             "Commit _Staged"
-        } else {
+        } else if state.unstaged {
             "Commit _All"
+        } else {
+            "Commit _Merge"
         });
-        self.composer
-            .set_visible(repository && (state.staged || state.unstaged || state.conflicted));
+        self.composer.set_visible(
+            repository && (state.staged || state.unstaged || state.conflicted || state.merging),
+        );
         for name in self.actions.list_actions() {
             let enabled = !busy
                 && match name.as_str() {
@@ -366,7 +376,7 @@ impl Inner {
                         repository
                             && written
                             && !state.conflicted
-                            && (state.staged || state.unstaged)
+                            && (state.staged || state.unstaged || state.merging)
                     }
                     "stash" => repository && (state.staged || state.unstaged),
                     "reset" => {
@@ -575,8 +585,9 @@ impl Inner {
         self.git(if unstage { "Unstage" } else { "Stage" }, args, |_| {});
     }
 
-    /// Discards the changes to the file at `path` that are not staged, once
-    /// asked whether to: a file that git does not track goes to the trash.
+    /// Discards the changes to the file at `path`, once asked whether to,
+    /// unstaging them first if any are staged: a file that git then does not
+    /// track goes to the trash, and a renamed one comes back as it was.
     fn discard(self: &Rc<Self>, path: &str) {
         let (Some(top), Some(change), Some(window)) =
             (self.top.borrow().clone(), self.change(path), self.window())
@@ -584,12 +595,20 @@ impl Inner {
             return;
         };
         let file = gio::File::for_path(top.join(path));
-        let untracked = change.unstaged == '?';
+        let staged = change.staged != '.';
+        // Added, renamed or copied, a file is untracked once unstaged.
+        let untracked = change.unstaged == '?' || matches!(change.staged, 'A' | 'R' | 'C');
+        // The file renamed, back where it was, unless another is there now.
+        let restored =
+            (change.from.clone()).filter(|from| change.staged == 'R' && !top.join(from).exists());
         let name = display_name(&file);
-        let body = if untracked {
-            format!("“{name}” will be moved to the trash.")
-        } else {
-            format!("Changes to “{name}” that are not staged will be lost.")
+        let body = match (staged, untracked) {
+            (true, true) => format!("“{name}” will be unstaged and moved to the trash."),
+            (false, true) => format!("“{name}” will be moved to the trash."),
+            (true, false) => format!("Changes to “{name}” will be unstaged and discarded."),
+            (false, false) => {
+                format!("Changes to “{name}” that are not staged will be lost.")
+            }
         };
         let inner = Rc::downgrade(self);
         let path = path.to_owned();
@@ -600,15 +619,40 @@ impl Inner {
             let Some(inner) = inner.upgrade() else {
                 return;
             };
-            if untracked {
-                let task = async move {
-                    (file.trash_future(glib::Priority::DEFAULT).await)
-                        .map_err(|err| err.message().to_owned())
-                };
-                inner.run("Discard", task, |_| {});
-            } else {
-                inner.git("Discard", ["restore", "--worktree", "--", &path], |_| {});
-            }
+            let task = async move {
+                if staged {
+                    let mut unstage: Vec<OsString> = vec![
+                        "reset".into(),
+                        "--quiet".into(),
+                        "--".into(),
+                        (&path).into(),
+                    ];
+                    unstage.extend(change.from.map(OsString::from));
+                    git::run(&top, unstage).await?;
+                }
+                if untracked {
+                    match file.trash_future(glib::Priority::DEFAULT).await {
+                        // Gone already, as one added then deleted is.
+                        Err(err) if !err.matches(gio::IOErrorEnum::NotFound) => {
+                            return Err(err.message().to_owned());
+                        }
+                        _ => {}
+                    }
+                } else {
+                    git::run(&top, ["restore", "--worktree", "--", &path]).await?;
+                }
+                if let Some(from) = restored {
+                    let restore: [OsString; 4] = [
+                        "restore".into(),
+                        "--worktree".into(),
+                        "--".into(),
+                        from.into(),
+                    ];
+                    git::run(&top, restore).await?;
+                }
+                Ok(())
+            };
+            inner.run("Discard", task, |_| {});
         });
     }
 
@@ -970,12 +1014,15 @@ fn message(buffer: &gtk::TextBuffer) -> String {
 }
 
 /// What the work tree's changes are: whether any are staged, any are not,
-/// and any conflict.
+/// and any conflict, and whether a merge is under way, to commit even with
+/// none.
 #[derive(Clone, Copy)]
+#[expect(clippy::struct_excessive_bools, reason = "what is so, or not")]
 struct State {
     staged: bool,
     unstaged: bool,
     conflicted: bool,
+    merging: bool,
 }
 
 impl State {
@@ -985,6 +1032,7 @@ impl State {
             staged: (changes.iter()).any(|change| !change.conflicted && change.staged != '.'),
             unstaged: (changes.iter()).any(|change| !change.conflicted && change.unstaged != '.'),
             conflicted: changes.iter().any(|change| change.conflicted),
+            merging: status.merge.is_some(),
         }
     }
 }
@@ -1013,7 +1061,7 @@ fn sync_row() -> (
     syncing.append(&push);
     let discard = gtk::Button::builder()
         .icon_name("user-trash-symbolic")
-        .tooltip_text("Discard Changes")
+        .tooltip_text("Discard All Changes")
         .action_name("git.reset")
         .css_classes(["destructive-action"])
         .build();
@@ -1258,18 +1306,11 @@ fn row_menu(
     let menu = gio::Menu::new();
     let path = change.path.to_string_lossy();
     let path = Some(path.as_ref());
-    let diff = if *section == Section::Staged {
-        "diff-staged"
-    } else {
-        "diff"
-    };
-    menu.append_item(&item("Show Changes", diff, path));
-    menu.append_item(&item("Open File", "open", path));
-    if *section == Section::Changes {
-        let changes = gio::Menu::new();
-        changes.append_item(&item("Discard Changes…", "discard", path));
-        menu.append_section(None, &changes);
+    // Clicking the row shows the changes.
+    if *section != Section::Conflicts {
+        menu.append_item(&item("Discard Changes…", "discard", path));
     }
+    menu.append_item(&item("Open File", "open", path));
     menu
 }
 

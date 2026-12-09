@@ -733,57 +733,69 @@ impl Editor {
         let editor = self.downgrade();
         monitor.connect_changed(move |_, _, _, event| {
             // Written in place, a file gets a hint once done; replaced, as in
-            // an atomic save, it is created.
-            let written = matches!(
+            // an atomic save, it is created; and it may be deleted, as in
+            // switching to a branch without it.
+            let changed = matches!(
                 event,
-                gio::FileMonitorEvent::ChangesDoneHint | gio::FileMonitorEvent::Created
+                gio::FileMonitorEvent::ChangesDoneHint
+                    | gio::FileMonitorEvent::Created
+                    | gio::FileMonitorEvent::Deleted
             );
-            if let (true, Some(editor)) = (written, editor.upgrade()) {
+            if let (true, Some(editor)) = (changed, editor.upgrade()) {
                 glib::spawn_future_local(async move { editor.changed().await });
             }
         });
         imp.monitor.replace(Some(monitor));
     }
 
-    /// Takes up the file's changing on disk, unless in being saved: offers
-    /// to reload it, keeping the buffer's text, as unsaved, until it is.
+    /// Takes up the file's changing on disk, or going, unless in being
+    /// saved: offers to reload it, keeping the buffer's text, as unsaved,
+    /// until it is.
     async fn changed(&self) {
         let imp = self.imp();
         if imp.saving.get() {
             return;
         }
-        let info = (self.file())
+        let file = self.file();
+        let info = file
             .query_info_future(
                 gio::FILE_ATTRIBUTE_ETAG_VALUE,
                 gio::FileQueryInfoFlags::NONE,
                 glib::Priority::DEFAULT,
             )
             .await;
-        let Ok(info) = info else {
-            return;
-        };
-        if info.etag() == *imp.etag.borrow() {
+        // Renamed meanwhile, as renaming deletes the file of its old name.
+        if !self.file().equal(&file) {
             return;
         }
+        let what = match info {
+            Ok(info) if info.etag() == *imp.etag.borrow() => return,
+            Ok(_) => "has changed",
+            Err(err) if err.matches(gio::IOErrorEnum::NotFound) => "has been removed on disk",
+            Err(_) => return,
+        };
         // The text no longer matches the file's, nor is the file's known.
         imp.on_disk.take();
         imp.buffer.set_modified(true);
         imp.banner
-            .set_title(&format!("“{}” has changed", display_name(&self.file())));
+            .set_title(&format!("“{}” {what}", display_name(&self.file())));
         imp.banner.set_revealed(true);
     }
 
     /// Reads the file anew in place of the buffer's text, as one action to
-    /// undo, keeping the cursor, and the view, where they were.
+    /// undo, keeping the cursor, and the view, where they were. A file that
+    /// is gone reads as empty, as one opened before it is made does.
     async fn reload(&self) {
         let imp = self.imp();
-        let Ok((bytes, etag)) = self.file().load_contents_future().await else {
-            return;
+        let (text, etag) = match self.file().load_contents_future().await {
+            Ok((bytes, etag)) => match text_of(&bytes) {
+                Some(text) => (text.to_owned(), etag),
+                None => return,
+            },
+            Err(err) if err.matches(gio::IOErrorEnum::NotFound) => (String::new(), None),
+            Err(_) => return,
         };
-        let Some(text) = text_of(&bytes) else {
-            return;
-        };
-        let (text, crlf) = without_crlf(text);
+        let (text, crlf) = without_crlf(&text);
         let buffer = &imp.buffer;
         // Editing only the lines that differ keeps the cursor and the view in
         // place, and unlike setting the text, can be undone.

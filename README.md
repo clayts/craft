@@ -58,13 +58,15 @@ branches gone from the remote, pulls and pushes, a branch without an upstream to
 the remote, `origin` or else the first; stashes changes, and applies, pops or
 drops the stash; shows how a file has changed, staged or not, in a tab, as it is
 clicked; stages a file as its box is ticked, and unstages it as it is unticked;
-discards a file's changes not staged, or every change, resetting the files git
-tracks to the commit checked out, moving files git does not track to the trash;
-and commits, with the message written above the button, those staged, or if none
-are, every change; the box and the button show only while something has changed,
-and the box is resized by dragging its top edge. The page's button counts the
-files that have changed. Git does not ask for passwords, as there is no terminal
-to ask in, so pushing and pulling need a credential helper or SSH keys.
+discards a file's changes, unstaging any that are staged first, or every change,
+resetting the files git tracks to the commit checked out, moving files git does
+not track to the trash; and commits, with the message written above the button,
+those staged, or if none are, every change, or a merge under way, its message as
+git suggests it; the box and the button show only while something has changed or
+a merge is under way, and the box is resized by dragging its top edge. The
+page's button counts the files that have changed. Git does not ask for
+passwords, as there is no terminal to ask in, so pushing and pulling need a
+credential helper or SSH keys.
 
 Images, such as PNG, JPEG and SVG files, open as pictures to look at, scaled
 down to fit the tab, and shown anew as they change on disk. An SVG file opens as
