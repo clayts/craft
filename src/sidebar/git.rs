@@ -1059,33 +1059,17 @@ fn branch_popover(actions: &gio::SimpleActionGroup) -> (gtk::Popover, gtk::ListB
     (popover, list)
 }
 
-/// Lists `branches` in `list`: the work tree's own, the one checked out
-/// marked, then its remotes', under a heading.
+/// Lists `branches` in `list`, the work tree's own and its remotes'
+/// together, the one checked out marked, each remote's by its name without
+/// the remote's.
 fn fill_branches(list: &gtk::ListBox, branches: &[Branch]) {
-    let mut remote_heading = false;
     for branch in branches {
-        if branch.remote && !remote_heading {
-            remote_heading = true;
-            let heading = gtk::Label::builder()
-                .label("Remote Branches")
-                .xalign(0.0)
-                .margin_top(6)
-                .css_classes(["heading", "dim-label"])
-                .build();
-            list.append(
-                &gtk::ListBoxRow::builder()
-                    .child(&heading)
-                    .activatable(false)
-                    .selectable(false)
-                    .build(),
-            );
-        }
         let check = gtk::Image::builder()
             .icon_name("object-select-symbolic")
             .opacity(if branch.current { 1.0 } else { 0.0 })
             .build();
         let name = gtk::Label::builder()
-            .label(&branch.name)
+            .label(branch.short())
             .xalign(0.0)
             .hexpand(true)
             .ellipsize(pango::EllipsizeMode::End)

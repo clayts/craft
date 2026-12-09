@@ -439,8 +439,25 @@ pub struct Branch {
     pub remote: bool,
 }
 
-/// The branches of the work tree at `top`: its own, then its remotes' that
-/// it has none of the same name for.
+impl Branch {
+    /// Its name without its remote's, as a branch switched to from it would
+    /// have: `main` for `origin/main`.
+    pub fn short(&self) -> &str {
+        if self.remote {
+            short(&self.name)
+        } else {
+            &self.name
+        }
+    }
+}
+
+/// A remote's branch's `name` without the remote's.
+fn short(name: &str) -> &str {
+    name.split_once('/').map_or(name, |(_, short)| short)
+}
+
+/// The branches of the work tree at `top`: its own, and its remotes' that it
+/// has none of the same name for, together, by name.
 pub async fn branches(top: &Path) -> Result<Vec<Branch>, String> {
     let out = run(
         top,
@@ -478,20 +495,19 @@ fn parse_branches(out: &str) -> Vec<Branch> {
             remote.push(name.to_owned());
         }
     }
-    let theirs = remote.into_iter().filter(|name| {
-        let short = name
-            .split_once('/')
-            .map_or(name.as_str(), |(_, short)| short);
-        !local.iter().any(|branch| branch.name == short)
+    remote.retain(|name| !local.iter().any(|branch| branch.name == short(name)));
+    // One of each name, `origin`'s if it has it.
+    remote.sort_by(|a, b| {
+        (short(a).cmp(short(b)))
+            .then_with(|| (!a.starts_with("origin/")).cmp(&!b.starts_with("origin/")))
     });
-    let theirs: Vec<Branch> = theirs
-        .map(|name| Branch {
-            name,
-            current: false,
-            remote: true,
-        })
-        .collect();
-    local.extend(theirs);
+    remote.dedup_by(|a, b| short(a) == short(b));
+    local.extend(remote.into_iter().map(|name| Branch {
+        name,
+        current: false,
+        remote: true,
+    }));
+    local.sort_by(|a, b| a.short().cmp(b.short()));
     local
 }
 
@@ -626,13 +642,15 @@ mod tests {
     }
 
     #[test]
-    fn branches_are_ours_then_remotes_we_lack() {
+    fn branches_are_ours_and_remotes_we_lack_by_name() {
         let out = [
             "  refs/heads/feature feature",
             "* refs/heads/main main",
             "  refs/remotes/origin/HEAD origin/HEAD",
             "  refs/remotes/origin/feature origin/feature",
             "  refs/remotes/origin/fix origin/fix",
+            "  refs/remotes/fork/fix fork/fix",
+            "  refs/remotes/fork/docs fork/docs",
         ]
         .join("\n");
         let branch = |name: &str, current, remote| Branch {
@@ -643,9 +661,10 @@ mod tests {
         assert_eq!(
             parse_branches(&out),
             vec![
+                branch("fork/docs", false, true),
                 branch("feature", false, false),
-                branch("main", true, false),
                 branch("origin/fix", false, true),
+                branch("main", true, false),
             ]
         );
     }
