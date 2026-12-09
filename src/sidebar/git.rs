@@ -360,10 +360,10 @@ impl Inner {
         let written = !message(&self.message).is_empty();
         self.commit.set_label(if state.staged {
             "Commit _Staged"
-        } else if state.unstaged {
-            "Commit _All"
-        } else {
+        } else if state.merging {
             "Commit _Merge"
+        } else {
+            "Commit _All"
         });
         self.composer.set_visible(
             repository && (state.staged || state.unstaged || state.conflicted || state.merging),
@@ -538,7 +538,8 @@ impl Inner {
     }
 
     /// Commits with the message written what is staged, or if nothing is,
-    /// every change, staging it first.
+    /// every change, staging it first, unless a merge is under way, which
+    /// is committed with only what is staged, as `git commit` would.
     fn commit(self: &Rc<Self>) {
         let Some(top) = self.top.borrow().clone() else {
             return;
@@ -547,7 +548,8 @@ impl Inner {
         if written.is_empty() {
             return;
         }
-        let all = !State::of(&self.status.borrow()).staged;
+        let state = State::of(&self.status.borrow());
+        let all = !state.staged && !state.merging;
         let task = glib::clone!(
             #[strong]
             written,
