@@ -870,7 +870,7 @@ mod tests {
         assert!(conflicted.changes[0].conflicted);
         assert_eq!(conflicted.merge.as_deref(), Some("Merge branch 'other'"));
         let resolved = resolved.unwrap();
-        assert!(resolved.changes.is_empty());
+        assert_eq!(resolved.changes, []);
         assert_eq!(resolved.merge.as_deref(), Some("Merge branch 'other'"));
         assert_eq!(committed.unwrap().merge, None);
     }
