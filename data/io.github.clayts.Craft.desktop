@@ -2,7 +2,7 @@
 Type=Application
 Name=Craft
 GenericName=Code Editor
-Comment=A minimal code editor
+Comment=A code editor
 Keywords=code;editor;programming;development;text;
 Exec=craft %F
 Icon=io.github.clayts.Craft
