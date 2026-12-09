@@ -231,7 +231,7 @@ async fn spawn<S: AsRef<OsStr>>(
     let command: Vec<&OsStr> = command.iter().map(OsString::as_os_str).collect();
     let process = (launcher.spawn(&command))
         .map_err(|err| format!("Could not run git: {}", err.message()))?;
-    let input = input.map(|input| glib::Bytes::from_owned(input.to_vec()));
+    let input = input.map(glib::Bytes::from);
     let (out, err) = (process.communicate_future(input.as_ref()).await)
         .map_err(|err| format!("Could not run git: {}", err.message()))?;
     let out = out.map(|out| out.to_vec()).unwrap_or_default();
@@ -287,37 +287,32 @@ pub async fn diff(
 /// would rename or copy it too, or of a file in conflict, whose diff is
 /// combined. A change of mode is left out of the patch, to stay as it is.
 pub fn hunk_patches(diff: &str) -> Vec<Option<String>> {
-    let mut patches = Vec::new();
-    // The file's header, whether its hunks apply alone, and the hunk so far.
+    let mut patches: Vec<Option<String>> = Vec::new();
+    // The file's header, whether its hunks apply alone, and whether a hunk
+    // has begun, whose lines then go on its patch.
     let mut header = String::new();
     let mut alone = false;
-    let mut hunk: Option<String> = None;
-    let mut done = |hunk: Option<String>, header: &str, alone: bool| {
-        if let Some(hunk) = hunk {
-            patches.push(alone.then(|| format!("{header}{hunk}")));
-        }
-    };
+    let mut in_hunk = false;
     for line in diff.split_inclusive('\n') {
         if line.starts_with("diff ") {
-            done(hunk.take(), &header, alone);
-            line.clone_into(&mut header);
+            header.clear();
             alone = line.starts_with("diff --git ");
+            in_hunk = false;
         } else if line.starts_with("@@") {
-            done(hunk.take(), &header, alone);
             alone &= !line.starts_with("@@@");
-            hunk = Some(line.to_owned());
-        } else if let Some(hunk) = &mut hunk {
-            hunk.push_str(line);
-        } else if ["rename ", "copy "]
-            .iter()
-            .any(|kind| line.starts_with(kind))
-        {
+            patches.push(alone.then(|| header.clone()));
+            in_hunk = true;
+        }
+        if in_hunk {
+            if let Some(Some(patch)) = patches.last_mut() {
+                patch.push_str(line);
+            }
+        } else if line.starts_with("rename ") || line.starts_with("copy ") {
             alone = false;
         } else if !line.starts_with("old mode ") && !line.starts_with("new mode ") {
             header.push_str(line);
         }
     }
-    done(hunk, &header, alone);
     patches
 }
 

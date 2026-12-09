@@ -281,9 +281,9 @@ impl Diff {
                 continue;
             };
             // Each hunk's header, in the order of the patches.
-            if tag == "hunk"
+            if !actions.is_empty()
+                && tag == "hunk"
                 && let Some(patch) = patches.next().flatten()
-                && !actions.is_empty()
             {
                 self.add_buttons(line, &Rc::from(patch), actions);
             }
@@ -302,9 +302,7 @@ impl Diff {
             glib::idle_add_local_once(move || adjustment.set_value(value));
         }
     }
-}
 
-impl Diff {
     /// Puts a button for each of `actions` at the end of `line`, a hunk's
     /// header, to do with the hunk, as `patch`.
     fn add_buttons(&self, line: i32, patch: &Rc<str>, actions: &[Action]) {
@@ -318,6 +316,7 @@ impl Diff {
             .spacing(6)
             .margin_start(12)
             .valign(gtk::Align::Center)
+            .sensitive(!imp.applying.get())
             .build();
         for &action in actions {
             let button = gtk::Button::builder()
@@ -343,39 +342,41 @@ impl Diff {
     /// Does `action` with a hunk, as `patch`, once asked whether to if it
     /// discards it, then asks git again what has changed.
     fn apply(&self, action: Action, patch: Rc<str>) {
-        if self.imp().applying.get() {
-            return;
-        }
-        let top = self.imp().target.borrow().top.clone();
-        let name = display_name(&self.file());
-        let diff = self.downgrade();
+        let diff = self.clone();
         glib::spawn_future_local(async move {
+            let Some(window) = diff.root().and_downcast::<Window>() else {
+                return;
+            };
             if action == Action::Discard {
-                let Some(window) = diff.upgrade().and_then(|diff| diff.root()) else {
-                    return;
-                };
-                let body = format!("These changes to “{name}” will be lost.");
+                let body = format!(
+                    "These changes to “{}” will be lost.",
+                    display_name(&diff.file())
+                );
                 if !confirm(&window, "Discard Changes?", &body, "_Discard").await {
                     return;
                 }
             }
-            match diff.upgrade() {
-                Some(diff) if !diff.imp().applying.replace(true) => {}
-                _ => return,
+            if diff.set_applying(true) {
+                return;
             }
+            let top = diff.imp().target.borrow().top.clone();
             let result = git::apply(&top, &patch, action.cached(), action.reverse()).await;
-            let Some(diff) = diff.upgrade() else {
-                return;
-            };
-            diff.imp().applying.set(false);
-            let Some(window) = diff.root().and_downcast::<Window>() else {
-                return;
-            };
+            diff.set_applying(false);
             if let Err(err) = result {
                 window.failed(action.label(), &err);
             }
             window.refresh_changes();
         });
+    }
+
+    /// Marks git as applying a hunk, or not, the buttons insensitive while
+    /// it is, so that one is applied at a time. Returns whether it was.
+    fn set_applying(&self, applying: bool) -> bool {
+        let imp = self.imp();
+        for buttons in imp.buttons.borrow().iter() {
+            buttons.set_sensitive(!applying);
+        }
+        imp.applying.replace(applying)
     }
 }
 
