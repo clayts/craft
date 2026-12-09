@@ -526,6 +526,44 @@ fn parse_branches(out: &str) -> Vec<Branch> {
     branches
 }
 
+/// Deletes a branch of the work tree at `top`: the one here, `local`, and
+/// the remote's, `remote`, as its remote and its name, there too, either of
+/// which may be none. As `git branch -d` deletes them, so neither goes
+/// unless merged into the branch checked out, and nothing goes unless both
+/// are merged.
+pub async fn delete_branch(
+    top: &Path,
+    local: Option<&str>,
+    remote: Option<(&str, &str)>,
+) -> Result<(), String> {
+    let tracking = remote.map(|(remote, name)| format!("refs/remotes/{remote}/{name}"));
+    // The remote's first, as git takes a branch here to be merged once it is
+    // merged into the remote's branch it tracks, and else into the branch
+    // checked out, as with the remote's gone.
+    let kept = match &tracking {
+        Some(tracking) => {
+            let commit = run(top, ["rev-parse", "--verify", "--quiet", tracking]).await?;
+            let short = &tracking["refs/remotes/".len()..];
+            run(top, ["branch", "--delete", "--remotes", short]).await?;
+            Some((tracking, String::from_utf8_lossy(&commit).trim().to_owned()))
+        }
+        None => None,
+    };
+    if let Some(local) = local
+        && let Err(err) = run(top, ["branch", "--delete", local]).await
+    {
+        // The remote's back as it was, as it is not deleted after all.
+        if let Some((tracking, commit)) = kept {
+            run(top, ["update-ref", tracking.as_str(), commit.as_str()]).await?;
+        }
+        return Err(err);
+    }
+    if let Some((remote, name)) = remote {
+        run(top, ["push", "--quiet", remote, "--delete", name]).await?;
+    }
+    Ok(())
+}
+
 /// The remote to push the work tree at `top`'s branches to, if it has any:
 /// `origin`, or else its first.
 pub async fn remote(top: &Path) -> Result<Option<String>, String> {
@@ -547,7 +585,8 @@ mod tests {
     use gtk::glib;
 
     use super::{
-        Branch, Change, Status, check_ignore, failure, files, parse_branches, parse_status,
+        Branch, Change, Status, check_ignore, delete_branch, failure, files, parse_branches,
+        parse_status,
     };
 
     /// What git says it ignores of `paths`, all in `folder`.
@@ -689,6 +728,82 @@ mod tests {
             ]
         );
         assert_eq!(branches[4].full_name(), "fork/feature/x");
+    }
+
+    #[test]
+    fn deleting_branches_deletes_them_there_too_once_merged() {
+        let root = std::env::temp_dir().join(format!("craft-delete-{}", std::process::id()));
+        let (remote, top) = (root.join("remote.git"), root.join("top"));
+        fs::create_dir_all(&top).unwrap();
+        let git = |dir: &Path, args: &[&str]| {
+            let out = Command::new("git")
+                .args(args)
+                .current_dir(dir)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        };
+        git(&root, &["init", "-q", "--bare", "remote.git"]);
+        let remote = remote.to_str().unwrap();
+        git(&top, &["init", "-q", "-b", "main"]);
+        for args in [
+            &["config", "user.name", "Craft"][..],
+            &["config", "user.email", "craft@example.com"],
+            &["commit", "-q", "--allow-empty", "-m", "first"],
+            &["remote", "add", "origin", remote],
+            &["push", "-q", "-u", "origin", "main"],
+            // Merged, here and there.
+            &["branch", "done"],
+            &["push", "-q", "-u", "origin", "done"],
+            // Pushed, but not merged into main.
+            &["switch", "-q", "-c", "pushed"],
+            &["commit", "-q", "--allow-empty", "-m", "pushed"],
+            &["push", "-q", "-u", "origin", "pushed"],
+            // Merged into what it tracks, but with more here.
+            &["switch", "-q", "-c", "ahead", "main"],
+            &["push", "-q", "-u", "origin", "ahead"],
+            &["commit", "-q", "--allow-empty", "-m", "ahead"],
+            // Merged, but only here.
+            &["switch", "-q", "-c", "here", "main"],
+            &["switch", "-q", "main"],
+        ] {
+            git(&top, args);
+        }
+        let delete =
+            |local, remote| glib::MainContext::new().block_on(delete_branch(&top, local, remote));
+        let refs = |dir: &Path| git(dir, &["for-each-ref", "--format=%(refname)"]);
+        let done = delete(Some("done"), Some(("origin", "done")));
+        let pushed = delete(Some("pushed"), Some(("origin", "pushed")));
+        let ahead = delete(Some("ahead"), Some(("origin", "ahead")));
+        let here = delete(Some("here"), None);
+        let (ours, theirs) = (refs(&top), refs(Path::new(remote)));
+        fs::remove_dir_all(&root).unwrap();
+        assert_eq!(done, Ok(()));
+        assert!(pushed.unwrap_err().contains("not fully merged"));
+        assert!(ahead.unwrap_err().contains("not fully merged"));
+        assert_eq!(here, Ok(()));
+        assert_eq!(
+            ours,
+            [
+                "refs/heads/ahead",
+                "refs/heads/main",
+                "refs/heads/pushed",
+                "refs/remotes/origin/ahead",
+                "refs/remotes/origin/main",
+                "refs/remotes/origin/pushed",
+                "",
+            ]
+            .join("\n")
+        );
+        assert_eq!(
+            theirs,
+            "refs/heads/ahead\nrefs/heads/main\nrefs/heads/pushed\n"
+        );
     }
 
     #[test]

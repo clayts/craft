@@ -48,6 +48,15 @@ listview.navigation-sidebar > row {
   min-height: 30px;
 }
 
+/* The button to delete a branch, which takes the place of the tick that
+   marks the branch checked out, as the pointer is over its row, is no larger
+   than the tick, so that the row stays as it is. */
+button.delete-branch {
+  min-width: 16px;
+  min-height: 16px;
+  padding: 0;
+}
+
 /* What servers find wrong is marked, wherever it shows, in the colour that
    underlines it, which Craft names as the configuration or the colour scheme
    gives it. */

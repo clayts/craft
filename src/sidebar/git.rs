@@ -465,6 +465,24 @@ impl Inner {
         );
     }
 
+    /// Deletes the branch `local` here, and `remote`'s branch `name`, there
+    /// too, either of which may be empty, for none, unless they are not
+    /// merged into the branch checked out, as `git branch -d` says.
+    fn delete_branch(self: &Rc<Self>, local: String, remote: String, name: String) {
+        let Some(top) = self.top.borrow().clone() else {
+            return;
+        };
+        self.run(
+            "Delete Branch",
+            async move {
+                let local = Some(local.as_str()).filter(|local| !local.is_empty());
+                let remote = Some(remote.as_str()).filter(|remote| !remote.is_empty());
+                git::delete_branch(&top, local, remote.map(|remote| (remote, name.as_str()))).await
+            },
+            |inner| inner.toast("Branch deleted"),
+        );
+    }
+
     /// Pushes the branch, to its upstream, or if it has none, to the remote,
     /// making that its upstream.
     fn push(self: &Rc<Self>) {
@@ -755,6 +773,24 @@ fn add_actions(inner: &Rc<Inner>) {
             inner.git("New Branch", args, |_| {});
         }),
     ];
+    // The branch here, the remote, and the branch's name, each but the
+    // last empty for none.
+    let delete = gio::SimpleAction::new(
+        "delete-branch",
+        Some(glib::VariantTy::new("(sss)").expect("the type is valid")),
+    );
+    delete.connect_activate(glib::clone!(
+        #[weak]
+        inner,
+        move |_, target| {
+            if let Some((local, remote, name)) =
+                target.and_then(glib::Variant::get::<(String, String, String)>)
+            {
+                inner.delete_branch(local, remote, name);
+            }
+        }
+    ));
+    inner.actions.add_action(&delete);
     for (name, activate) in with_text {
         let action = gio::SimpleAction::new(name, Some(glib::VariantTy::STRING));
         action.connect_activate(glib::clone!(
@@ -1089,6 +1125,10 @@ fn fill_branches(list: &gtk::ListBox, branches: &[Branch]) {
             .icon_name("object-select-symbolic")
             .opacity(if branch.current { 1.0 } else { 0.0 })
             .build();
+        // The tick's column, for any other branch, shows a button to delete
+        // it while the pointer is over its row.
+        let mark = gtk::Stack::new();
+        mark.add_named(&check, Some("check"));
         let name = gtk::Label::builder()
             .label(&branch.name)
             .xalign(0.0)
@@ -1096,7 +1136,7 @@ fn fill_branches(list: &gtk::ListBox, branches: &[Branch]) {
             .ellipsize(pango::EllipsizeMode::End)
             .build();
         let content = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        content.append(&check);
+        content.append(&mark);
         content.append(&name);
         let full_name = branch.full_name();
         let row = gtk::ListBoxRow::builder()
@@ -1104,6 +1144,19 @@ fn fill_branches(list: &gtk::ListBox, branches: &[Branch]) {
             .tooltip_text(&full_name)
             .build();
         if !branch.current {
+            mark.add_named(&delete_button(branch), Some("delete"));
+            let hover = gtk::EventControllerMotion::new();
+            hover.connect_enter(glib::clone!(
+                #[weak]
+                mark,
+                move |_, _, _| mark.set_visible_child_name("delete")
+            ));
+            hover.connect_leave(glib::clone!(
+                #[weak]
+                mark,
+                move |_| mark.set_visible_child_name("check")
+            ));
+            row.add_controller(hover);
             let (action, target) = match &branch.local {
                 Some(local) => ("git.switch", local.clone()),
                 None => ("git.track", full_name),
@@ -1113,6 +1166,22 @@ fn fill_branches(list: &gtk::ListBox, branches: &[Branch]) {
         }
         list.append(&row);
     }
+}
+
+/// A button to delete `branch`: the branch here, and the remote's there.
+fn delete_button(branch: &Branch) -> gtk::Button {
+    let target = (
+        branch.local.clone().unwrap_or_default(),
+        branch.remote.clone().unwrap_or_default(),
+        branch.name.clone(),
+    );
+    gtk::Button::builder()
+        .icon_name("user-trash-symbolic")
+        .tooltip_text("Delete Branch")
+        .css_classes(["flat", "delete-branch"])
+        .action_name("git.delete-branch")
+        .action_target(&target.to_variant())
+        .build()
 }
 
 /// The rows listing the changes of `status`, in the work tree at `top`: the
