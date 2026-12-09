@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- libadwaita's adw-external-link-symbolic, by Jakub Steiner, under CC0,
+     drawn smaller, in lines as thick as Craft's cross and plus. -->
+<svg gpa:rendering="symbolic" xmlns="http://www.w3.org/2000/svg" xmlns:gpa="https://www.gtk.org/grappa" width="16" height="16" gpa:version="1" gpa:state="0" gpa:state-names="outline empty">
+  <path fill="none" stroke="url(&quot;#gpa:foreground&quot;) rgb(0,0,0)" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" d="M 9.2 3.8 L 12.2 3.8 L 12.2 6.8 M 8 8 L 12.2 3.8 M 7.4 5 L 5 5 C 4.337 5, 3.8 5.537, 3.8 6.2 L 3.8 11 C 3.8 11.663, 4.337 12.2, 5 12.2 L 9.8 12.2 C 10.463 12.2, 11 11.663, 11 11 L 11 8.6" class="transparent-fill foreground-stroke" gpa:stroke="foreground" gpa:fill="none" gpa:states="outline"/>
+</svg>
