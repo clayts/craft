@@ -22,7 +22,7 @@
         default = pkgs.callPackage ./package.nix { };
       });
 
-      #  The package with its tests, which it leaves out to build faster.
+      # The package with its tests, which it leaves out to build faster.
       checks = forAllSystems (pkgs: {
         default = self.packages.${pkgs.stdenv.hostPlatform.system}.default.overrideAttrs {
           doCheck = true;
