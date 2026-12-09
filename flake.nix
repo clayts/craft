@@ -1,5 +1,5 @@
 {
-  description = "A minimal code editor for GNOME";
+  description = "A code editor for GNOME";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";

@@ -5,6 +5,7 @@ pub mod diagnostics;
 pub mod file_tree;
 pub mod git;
 pub mod listing;
+pub mod notices;
 pub mod search;
 
 use std::cell::Cell;
@@ -47,7 +48,8 @@ struct Inner {
     /// Whether the file tree's and git's toggles are in the group, as there
     /// is a project.
     has_files: Cell<bool>,
-    /// Whether the Diagnostics toggle is in the group, as a server runs.
+    /// Whether the Diagnostics toggle is in the group, as a server runs or
+    /// there are servers' notices.
     diagnosable: Cell<bool>,
     /// Whether the toggles are being put in the group, which changes the
     /// active toggle without its being chosen.
@@ -226,7 +228,8 @@ impl Sidebar {
         }
     }
 
-    /// Has the Diagnostics toggle and page show only while `any` server runs.
+    /// Has the Diagnostics toggle and page show only while there is `any`
+    /// reason to: a server running, or saying something of itself.
     pub fn set_diagnosable(&self, any: bool) {
         let inner = &self.0;
         if inner.diagnosable.replace(any) != any {

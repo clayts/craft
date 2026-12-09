@@ -1,5 +1,7 @@
 //! The sidebar's page of what language servers find wrong, listed under each
-//! file in the order it comes. Its button counts the errors.
+//! file in the order it comes, below what the servers say of themselves: the
+//! work they are at, and their failures. Its button counts the errors, the
+//! failures among them.
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -10,7 +12,8 @@ use lsp_types::{Diagnostic, DiagnosticSeverity, Range};
 
 use crate::lsp::{self, Encoding};
 use crate::sidebar::listing::{self, list_item};
-use crate::ui::menu_on_click;
+use crate::sidebar::notices::{Notice, Notices};
+use crate::ui::{details, menu_on_click};
 use crate::window::Window;
 
 /// The most lines of a problem's message that its row shows, the rest left to
@@ -41,8 +44,11 @@ type Row = listing::Row<Problem>;
 type Found = BTreeMap<String, Vec<Problem>>;
 
 pub struct Diagnostics {
-    /// The page: the problems, or that there are none.
+    /// The page: what servers say, or that there is nothing.
     widget: gtk::Stack,
+    /// What servers say of themselves, listed first.
+    notices: Notices,
+    /// The problems, listed after.
     rows: gio::ListStore,
     /// What is found wrong in each file, by the file's URI.
     files: RefCell<BTreeMap<String, Found>>,
@@ -52,8 +58,13 @@ pub struct Diagnostics {
 
 impl Default for Diagnostics {
     fn default() -> Self {
+        let notices = Notices::default();
         let rows = gio::ListStore::new::<glib::BoxedAnyObject>();
-        let list = listing::view(&rows, &factory());
+        let models = gio::ListStore::new::<gio::ListModel>();
+        models.append(notices.rows());
+        models.append(&rows);
+        let all = gtk::FlattenListModel::new(Some(models));
+        let list = listing::view(&all, &factory());
         list.connect_activate(go_to);
         let copy = gio::SimpleAction::new("copy", Some(glib::VariantTy::STRING));
         copy.connect_activate(glib::clone!(
@@ -65,8 +76,19 @@ impl Default for Diagnostics {
                 }
             }
         ));
+        let dismiss = gio::SimpleAction::new("dismiss", Some(glib::VariantTy::UINT64));
+        dismiss.connect_activate(glib::clone!(
+            #[strong]
+            notices,
+            move |_, id| {
+                if let Some(id) = id.and_then(u64::from_variant) {
+                    notices.dismiss(id);
+                }
+            }
+        ));
         let actions = gio::SimpleActionGroup::new();
         actions.add_action(&copy);
+        actions.add_action(&dismiss);
         list.insert_action_group("problems", Some(&actions));
         let none = adw::StatusPage::builder()
             .title("No Problems")
@@ -82,8 +104,17 @@ impl Default for Diagnostics {
                 .build(),
             Some("problems"),
         );
+        all.connect_items_changed(glib::clone!(
+            #[weak]
+            widget,
+            move |all, _, _, _| {
+                let none = all.n_items() == 0;
+                widget.set_visible_child_name(if none { "none" } else { "problems" });
+            }
+        ));
         Self {
             widget,
+            notices,
             rows,
             files: RefCell::default(),
             errors: Cell::new(0),
@@ -96,9 +127,14 @@ impl Diagnostics {
         &self.widget
     }
 
-    /// How many errors are found, in all.
+    /// What servers say of themselves, at the top of the page.
+    pub fn notices(&self) -> &Notices {
+        &self.notices
+    }
+
+    /// How many errors are found, in all, with the servers' failures.
     pub fn errors(&self) -> usize {
-        self.errors.get()
+        self.errors.get() + self.notices.errors()
     }
 
     /// Lists what `server` finds wrong in `file` now, its positions in
@@ -153,15 +189,7 @@ impl Diagnostics {
         drop(files);
         let at = |count: usize| u32::try_from(count).unwrap_or(u32::MAX);
         self.rows.splice(at(index), at(removed), &added);
-        self.refresh();
         true
-    }
-
-    /// Shows the problems, if there are any.
-    fn refresh(&self) {
-        let none = self.rows.n_items() == 0;
-        self.widget
-            .set_visible_child_name(if none { "none" } else { "problems" });
     }
 }
 
@@ -216,119 +244,225 @@ pub fn severity_class(severity: DiagnosticSeverity) -> &'static str {
     }
 }
 
-/// Rows for files, with their names and how many problems they have, and for
-/// problems, with an icon for how bad each is, what it is, and under that,
-/// where it is and what found it. Each has a menu to copy a problem's message
-/// or a file's path.
+/// The widgets of a row, as [`factory`] sets them up.
+struct Parts {
+    icon: gtk::Image,
+    spinner: adw::Spinner,
+    text: gtk::Label,
+    detail: gtk::Label,
+    count: gtk::Label,
+    close: gtk::Button,
+}
+
+impl Parts {
+    /// The parts of `row`.
+    fn of(row: &gtk::Widget) -> Self {
+        fn cast<T: IsA<gtk::Widget>>(widget: gtk::Widget) -> T {
+            widget.downcast().expect("rows are set up")
+        }
+        let child = |widget: Option<gtk::Widget>| widget.expect("rows are set up");
+        let icon = child(row.first_child());
+        let spinner = child(icon.next_sibling());
+        let column = child(spinner.next_sibling());
+        let count = child(column.next_sibling());
+        let close = child(count.next_sibling());
+        let (text, detail) = (child(column.first_child()), child(column.last_child()));
+        Self {
+            icon: cast(icon),
+            spinner: cast(spinner),
+            text: cast(text),
+            detail: cast(detail),
+            count: cast(count),
+            close: cast(close),
+        }
+    }
+
+    /// Shows `message` as a problem's or a failure's: wrapped, and cut short
+    /// past a few lines, with as much as a tooltip holds of it.
+    fn show_message(&self, message: &str) {
+        let text = &self.text;
+        text.set_wrap(true);
+        text.set_wrap_mode(pango::WrapMode::WordChar);
+        // Cut short past so many lines, which Pango counts by paragraph, so
+        // the message's lines are made to flow as one.
+        text.set_lines(PROBLEM_LINES);
+        text.set_ellipsize(pango::EllipsizeMode::End);
+        // Only as much as can show, as a long message is slow to lay out, and
+        // all of it, up to a point, in the tooltip.
+        let flowing: String = (message.split_whitespace())
+            .flat_map(|word| [" ", word])
+            .skip(1)
+            .flat_map(str::chars)
+            .take(MESSAGE_CHARS)
+            .collect();
+        // As text, not markup, as a row shown before may have been a file's.
+        text.set_text(&flowing);
+        let whole: String = message.chars().take(TOOLTIP_CHARS).collect();
+        text.set_tooltip_text(Some(&whole));
+    }
+
+    /// Shows `icon`, of the style `class`, or else a spinner, for work.
+    fn show_icon(&self, icon: Option<(&str, &str)>) {
+        if let Some((name, class)) = icon {
+            self.icon.set_icon_name(Some(name));
+            self.icon.set_css_classes(&[class]);
+        }
+        self.icon.set_visible(icon.is_some());
+        self.spinner.set_visible(icon.is_none());
+    }
+
+    /// Shows `detail` under the text.
+    fn show_detail(&self, detail: &str) {
+        self.detail.set_label(detail);
+        self.detail.set_visible(true);
+    }
+}
+
+/// Rows for what servers say of themselves: work, with a spinner, what it is
+/// and under that, the server, and failures, with an error icon, what failed,
+/// the server, and a button to dismiss it. Then rows for files, with their
+/// names and how many problems they have, and for problems, with an icon for
+/// how bad each is, what it is, and under that, where it is and what found
+/// it. Each but work has a menu to copy a message or a file's path.
 fn factory() -> gtk::SignalListItemFactory {
     let factory = gtk::SignalListItemFactory::new();
-    factory.connect_setup(|_, item| {
-        let icon = gtk::Image::builder()
-            .valign(gtk::Align::Start)
-            .margin_top(2)
-            .build();
-        let text = gtk::Label::builder().xalign(0.0).build();
-        let detail = gtk::Label::builder()
-            .xalign(0.0)
-            .ellipsize(pango::EllipsizeMode::End)
-            .css_classes(["caption", "dim-label", "numeric"])
-            .build();
-        let column = gtk::Box::builder()
-            .orientation(gtk::Orientation::Vertical)
-            .spacing(2)
-            .hexpand(true)
-            .build();
-        column.append(&text);
-        column.append(&detail);
-        let count = gtk::Label::builder()
-            .css_classes(["dim-label", "numeric"])
-            .build();
-        let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        row.append(&icon);
-        row.append(&column);
-        row.append(&count);
-        let item = list_item(item);
-        row.add_controller(menu_on_click(glib::clone!(
-            #[weak]
-            item,
-            #[upgrade_or]
-            None,
-            move |_| menu(&item)
-        )));
-        item.set_child(Some(&row));
-    });
-    factory.connect_bind(|_, item| {
-        let item = list_item(item);
-        let row = item.child().expect("rows are set up");
-        let icon: gtk::Image = row.first_child().and_downcast().expect("rows have icons");
-        let column = icon.next_sibling().expect("and columns");
-        let text: gtk::Label = column.first_child().and_downcast().expect("of text");
-        let detail: gtk::Label = column.last_child().and_downcast().expect("and details");
-        let count: gtk::Label = row.last_child().and_downcast().expect("and counts");
-        let object = item.item().and_downcast::<glib::BoxedAnyObject>();
-        match &*object.expect("the list holds rows").borrow::<Row>() {
-            Row::File {
-                file,
-                count: problems,
-            } => {
-                let root =
-                    (row.root().and_downcast::<Window>()).and_then(|window| window.project());
-                row.set_margin_top(0);
-                row.set_margin_bottom(0);
-                icon.set_visible(false);
-                text.set_wrap(false);
-                text.set_lines(-1);
-                text.set_ellipsize(pango::EllipsizeMode::End);
-                text.set_markup(&listing::heading(root.as_ref(), file));
-                text.set_tooltip_text(None);
-                detail.set_visible(false);
-                count.set_label(&problems.to_string());
-                count.set_visible(true);
-            }
-            Row::Found { found: problem, .. } => {
-                let (name, class) = severity_icon(problem.severity);
-                row.set_margin_top(6);
-                row.set_margin_bottom(6);
-                icon.set_icon_name(Some(name));
-                icon.set_css_classes(&[class]);
-                icon.set_visible(true);
-                text.set_wrap(true);
-                text.set_wrap_mode(pango::WrapMode::WordChar);
-                // Cut short past so many lines, which Pango counts by
-                // paragraph, so the message's lines are made to flow as one.
-                text.set_lines(PROBLEM_LINES);
-                text.set_ellipsize(pango::EllipsizeMode::End);
-                // Only as much as can show, as a long message is slow to lay
-                // out, and all of it, up to a point, in the tooltip.
-                let flowing: String = (problem.message.split_whitespace())
-                    .flat_map(|word| [" ", word])
-                    .skip(1)
-                    .flat_map(str::chars)
-                    .take(MESSAGE_CHARS)
-                    .collect();
-                text.set_label(&flowing);
-                let whole: String = problem.message.chars().take(TOOLTIP_CHARS).collect();
-                text.set_tooltip_text(Some(&whole));
-                let start = problem.range.start;
-                let place = format!("{}:{}", start.line + 1, start.character + 1);
-                detail.set_label(&match &problem.source {
-                    Some(source) => format!("{place} · {source}"),
-                    None => place,
-                });
-                detail.set_visible(true);
-                count.set_visible(false);
-            }
-        }
-    });
+    factory.connect_setup(|_, item| set_up(list_item(item)));
+    factory.connect_bind(|_, item| bind(list_item(item)));
     factory
 }
 
-/// The menu of `item`'s row, to copy its problem's message or its file's path.
+/// Sets up `item`'s row, with all a row of any kind can show.
+fn set_up(item: &gtk::ListItem) {
+    let icon = gtk::Image::builder()
+        .valign(gtk::Align::Start)
+        .margin_top(2)
+        .build();
+    let spinner = adw::Spinner::builder()
+        .valign(gtk::Align::Start)
+        .margin_top(2)
+        .build();
+    let text = gtk::Label::builder().xalign(0.0).build();
+    let detail = gtk::Label::builder()
+        .xalign(0.0)
+        .ellipsize(pango::EllipsizeMode::End)
+        .css_classes(["caption", "dim-label", "numeric"])
+        .build();
+    let column = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(2)
+        .hexpand(true)
+        .build();
+    column.append(&text);
+    column.append(&detail);
+    let count = gtk::Label::builder()
+        .css_classes(["dim-label", "numeric"])
+        .build();
+    let close = gtk::Button::builder()
+        .icon_name("window-close-symbolic")
+        .tooltip_text("Dismiss")
+        .valign(gtk::Align::Start)
+        .action_name("problems.dismiss")
+        .css_classes(["flat", "circular"])
+        .build();
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    row.append(&icon);
+    row.append(&spinner);
+    row.append(&column);
+    row.append(&count);
+    row.append(&close);
+    row.add_controller(menu_on_click(glib::clone!(
+        #[weak]
+        item,
+        #[upgrade_or]
+        None,
+        move |_| menu(&item)
+    )));
+    item.set_child(Some(&row));
+}
+
+/// Shows in `item`'s row what it lists, as [`factory`] says.
+fn bind(item: &gtk::ListItem) {
+    let row = item.child().expect("rows are set up");
+    let parts = Parts::of(&row);
+    let object = item.item().and_downcast::<glib::BoxedAnyObject>();
+    let object = object.expect("the list holds rows");
+    if let Ok(notice) = object.try_borrow::<Notice>() {
+        row.set_margin_top(6);
+        row.set_margin_bottom(6);
+        parts.count.set_visible(false);
+        match &*notice {
+            Notice::Busy { server, doing } => {
+                parts.show_icon(None);
+                let text = &parts.text;
+                text.set_wrap(false);
+                text.set_lines(-1);
+                text.set_ellipsize(pango::EllipsizeMode::End);
+                text.set_text(doing);
+                text.set_tooltip_text(Some(doing));
+                parts.show_detail(server);
+                parts.close.set_visible(false);
+            }
+            Notice::Failed { id, server, error } => {
+                parts.show_icon(Some(severity_icon(DiagnosticSeverity::ERROR)));
+                parts.show_message(error);
+                parts.show_detail(server);
+                parts.close.set_action_target_value(Some(&id.to_variant()));
+                parts.close.set_visible(true);
+            }
+        }
+        return;
+    }
+    parts.close.set_visible(false);
+    match &*object.borrow::<Row>() {
+        Row::File {
+            file,
+            count: problems,
+        } => {
+            let root = (row.root().and_downcast::<Window>()).and_then(|window| window.project());
+            row.set_margin_top(0);
+            row.set_margin_bottom(0);
+            parts.icon.set_visible(false);
+            parts.spinner.set_visible(false);
+            let text = &parts.text;
+            text.set_wrap(false);
+            text.set_lines(-1);
+            text.set_ellipsize(pango::EllipsizeMode::End);
+            text.set_markup(&listing::heading(root.as_ref(), file));
+            text.set_tooltip_text(None);
+            parts.detail.set_visible(false);
+            parts.count.set_label(&problems.to_string());
+            parts.count.set_visible(true);
+        }
+        Row::Found { found: problem, .. } => {
+            row.set_margin_top(6);
+            row.set_margin_bottom(6);
+            parts.show_icon(Some(severity_icon(problem.severity)));
+            parts.show_message(&problem.message);
+            let start = problem.range.start;
+            let place = format!("{}:{}", start.line + 1, start.character + 1);
+            parts.show_detail(&match &problem.source {
+                Some(source) => format!("{place} · {source}"),
+                None => place,
+            });
+            parts.count.set_visible(false);
+        }
+    }
+}
+
+/// The menu of `item`'s row, to copy its problem's or failure's message or
+/// its file's path, if it is not work.
 fn menu(item: &gtk::ListItem) -> Option<gio::Menu> {
     let object = item.item().and_downcast::<glib::BoxedAnyObject>()?;
-    let (label, text) = match &*object.borrow::<Row>() {
-        Row::File { file, .. } => ("_Copy Path", file.parse_name().into()),
-        Row::Found { found, .. } => ("_Copy", found.message.clone()),
+    let (label, text) = if let Ok(notice) = object.try_borrow::<Notice>() {
+        match &*notice {
+            Notice::Busy { .. } => return None,
+            Notice::Failed { error, .. } => ("_Copy", error.clone()),
+        }
+    } else {
+        match &*object.borrow::<Row>() {
+            Row::File { file, .. } => ("_Copy Path", file.parse_name().into()),
+            Row::Found { found, .. } => ("_Copy", found.message.clone()),
+        }
     };
     let copy = gio::MenuItem::new(Some(label), None);
     copy.set_action_and_target_value(Some("problems.copy"), Some(&text.to_variant()));
@@ -338,7 +472,8 @@ fn menu(item: &gtk::ListItem) -> Option<gio::Menu> {
 }
 
 /// Shows what the row at `position` of `list` is about: a problem, selected
-/// in its file, or a file, opening each in a tab if need be.
+/// in its file, or a file, opening each in a tab if need be, or all of a
+/// failure, to read or copy.
 fn go_to(list: &gtk::ListView, position: u32) {
     let Some(window) = list.root().and_downcast::<Window>() else {
         return;
@@ -349,6 +484,12 @@ fn go_to(list: &gtk::ListView, position: u32) {
     else {
         return;
     };
+    if let Ok(notice) = object.try_borrow::<Notice>() {
+        if let Notice::Failed { server, error, .. } = &*notice {
+            details(&window, server, error);
+        }
+        return;
+    }
     let (file, problem) = match &*object.borrow::<Row>() {
         Row::File { file, .. } => (file.clone(), None),
         Row::Found { file, found } => (file.clone(), Some(found.clone())),

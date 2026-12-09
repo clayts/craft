@@ -1,4 +1,4 @@
-//! Craft: a minimal code editor.
+//! Craft: a code editor.
 
 mod config;
 mod diff;

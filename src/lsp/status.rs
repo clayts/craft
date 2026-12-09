@@ -1,6 +1,7 @@
 //! What the language servers a window runs tell it: each error once, until
-//! its server starts afresh, whether any is running, what each server is
-//! doing as it goes, and what each finds wrong in each file.
+//! its server starts afresh, when its errors are past, whether any is
+//! running, what each server is doing as it goes, and what each finds wrong
+//! in each file.
 
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
@@ -16,6 +17,10 @@ use super::{Encoding, Origin};
 pub trait Listener {
     /// Tells that `server` failed, as `error` says.
     fn failed(&self, server: &str, error: &str);
+
+    /// Tells that the failures of `server`, or of every server, are past, as
+    /// it started afresh or they stopped, to be told again if they recur.
+    fn recovered(&self, server: Option<&str>);
 
     /// Tells whether any server is running, as that changes: started, and
     /// not yet stopped.
@@ -112,6 +117,9 @@ impl Status {
     /// running.
     pub fn started(&self, server: &str) {
         self.errors.borrow_mut().retain(|(own, _)| own != server);
+        if let Some(listener) = &*self.listener.borrow() {
+            listener.recovered(Some(server));
+        }
         self.running.set(self.running.get() + 1);
         if self.running.get() == 1
             && let Some(listener) = &*self.listener.borrow()
@@ -133,6 +141,9 @@ impl Status {
     /// Forgets every server's errors, as they have stopped.
     pub fn clear(&self) {
         self.errors.take();
+        if let Some(listener) = &*self.listener.borrow() {
+            listener.recovered(None);
+        }
     }
 
     /// Tells what `server` finds wrong in `file`, in `encoding`.
