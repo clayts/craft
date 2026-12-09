@@ -465,22 +465,40 @@ impl Inner {
         );
     }
 
-    /// Deletes the branch `local` here, and `remote`'s branch `name`, there
-    /// too, either of which may be empty, for none, unless they are not
-    /// merged into the branch checked out, as `git branch -d` says.
+    /// Asks whether to delete the branch `local` here, and `remote`'s branch
+    /// `name`, there too, either of which may be empty, for none, and if so
+    /// deletes them, unless they are not merged into the branch checked out,
+    /// as `git branch -d` says.
     fn delete_branch(self: &Rc<Self>, local: String, remote: String, name: String) {
-        let Some(top) = self.top.borrow().clone() else {
+        let (Some(top), Some(window)) = (self.top.borrow().clone(), self.window()) else {
             return;
         };
-        self.run(
-            "Delete Branch",
-            async move {
-                let local = Some(local.as_str()).filter(|local| !local.is_empty());
-                let remote = Some(remote.as_str()).filter(|remote| !remote.is_empty());
-                git::delete_branch(&top, local, remote.map(|remote| (remote, name.as_str()))).await
-            },
-            |inner| inner.toast("Branch deleted"),
-        );
+        let inner = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let body = match (local.is_empty(), remote.is_empty()) {
+                (false, true) => format!("The branch “{local}” will be deleted."),
+                (false, false) => {
+                    format!("The branch “{local}” will be deleted, and “{name}” on {remote}.")
+                }
+                _ => format!("The branch “{name}” will be deleted on {remote}."),
+            };
+            if !confirm(&window, "Delete Branch?", &body, "_Delete").await {
+                return;
+            }
+            let Some(inner) = inner.upgrade() else {
+                return;
+            };
+            inner.run(
+                "Delete Branch",
+                async move {
+                    let local = Some(local.as_str()).filter(|local| !local.is_empty());
+                    let remote = Some(remote.as_str()).filter(|remote| !remote.is_empty());
+                    let remote = remote.map(|remote| (remote, name.as_str()));
+                    git::delete_branch(&top, local, remote).await
+                },
+                |inner| inner.toast("Branch deleted"),
+            );
+        });
     }
 
     /// Pushes the branch, to its upstream, or if it has none, to the remote,
