@@ -473,6 +473,8 @@ impl Inner {
         let (Some(top), Some(window)) = (self.top.borrow().clone(), self.window()) else {
             return;
         };
+        // Closed first, as it would show over the dialog.
+        self.branches.popdown();
         let inner = Rc::downgrade(self);
         glib::spawn_future_local(async move {
             let body = match (local.is_empty(), remote.is_empty()) {
@@ -772,7 +774,7 @@ fn add_actions(inner: &Rc<Inner>) {
         ));
         inner.actions.add_action(&action);
     }
-    let with_text: [(&str, ActivateWith); 9] = [
+    let with_text: [(&str, ActivateWith); 10] = [
         ("diff", |inner, path| inner.diff(path, false)),
         ("diff-staged", |inner, path| inner.diff(path, true)),
         ("stage", |inner, path| inner.stage(path, false)),
@@ -785,6 +787,10 @@ fn add_actions(inner: &Rc<Inner>) {
         ("track", |inner, branch| {
             let args = ["switch", "--quiet", "--track", branch];
             inner.git("Switch Branch", args, |_| {});
+        }),
+        ("merge", |inner, branch| {
+            let args = ["merge", "--no-edit", "--quiet", branch];
+            inner.git("Merge", args, |inner| inner.toast("Merged"));
         }),
         ("create-branch", |inner, branch| {
             let args = ["switch", "--quiet", "--create", branch];
@@ -1143,10 +1149,6 @@ fn fill_branches(list: &gtk::ListBox, branches: &[Branch]) {
             .icon_name("object-select-symbolic")
             .opacity(if branch.current { 1.0 } else { 0.0 })
             .build();
-        // The tick's column, for any other branch, shows a button to delete
-        // it while the pointer is over its row.
-        let mark = gtk::Stack::new();
-        mark.add_named(&check, Some("check"));
         let name = gtk::Label::builder()
             .label(&branch.name)
             .xalign(0.0)
@@ -1154,27 +1156,12 @@ fn fill_branches(list: &gtk::ListBox, branches: &[Branch]) {
             .ellipsize(pango::EllipsizeMode::End)
             .build();
         let content = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        content.append(&mark);
+        content.append(&check);
         content.append(&name);
         let full_name = branch.full_name();
-        let row = gtk::ListBoxRow::builder()
-            .child(&content)
-            .tooltip_text(&full_name)
-            .build();
+        let row = gtk::ListBoxRow::builder().child(&content).build();
         if !branch.current {
-            mark.add_named(&delete_button(branch), Some("delete"));
-            let hover = gtk::EventControllerMotion::new();
-            hover.connect_enter(glib::clone!(
-                #[weak]
-                mark,
-                move |_, _, _| mark.set_visible_child_name("delete")
-            ));
-            hover.connect_leave(glib::clone!(
-                #[weak]
-                mark,
-                move |_| mark.set_visible_child_name("check")
-            ));
-            row.add_controller(hover);
+            row.add_controller(branch_menu(branch));
             let (action, target) = match &branch.local {
                 Some(local) => ("git.switch", local.clone()),
                 None => ("git.track", full_name),
@@ -1186,20 +1173,26 @@ fn fill_branches(list: &gtk::ListBox, branches: &[Branch]) {
     }
 }
 
-/// A button to delete `branch`: the branch here, and the remote's there.
-fn delete_button(branch: &Branch) -> gtk::Button {
-    let target = (
+/// The menu of a branch's row, but the one checked out's: to merge it into
+/// that one, or delete it, here and the remote's there.
+fn branch_menu(branch: &Branch) -> gtk::GestureClick {
+    // The branch here, if any, as it is the one switched to.
+    let merged = branch.local.clone().unwrap_or_else(|| branch.full_name());
+    let deleted = (
         branch.local.clone().unwrap_or_default(),
         branch.remote.clone().unwrap_or_default(),
         branch.name.clone(),
     );
-    gtk::Button::builder()
-        .icon_name("user-trash-symbolic")
-        .tooltip_text("Delete Branch")
-        .css_classes(["flat", "delete-branch"])
-        .action_name("git.delete-branch")
-        .action_target(&target.to_variant())
-        .build()
+    menu_on_click(move |_| {
+        let menu = gio::Menu::new();
+        let merge = gio::MenuItem::new(Some("_Merge"), None);
+        merge.set_action_and_target_value(Some("git.merge"), Some(&merged.to_variant()));
+        menu.append_item(&merge);
+        let delete = gio::MenuItem::new(Some("_Delete…"), None);
+        delete.set_action_and_target_value(Some("git.delete-branch"), Some(&deleted.to_variant()));
+        menu.append_item(&delete);
+        Some(menu)
+    })
 }
 
 /// The rows listing the changes of `status`, in the work tree at `top`: the

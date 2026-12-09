@@ -49,22 +49,22 @@ Craft looks for, and each language's identifier, are listed in
 finds, such as Hunspell's. Launch Terminal opens `xdg-terminal-exec`, if it is
 installed, or else the first common terminal found.
 
-The sidebar's Git page runs `git` in the project's work tree: it switches,
-creates and deletes branches, the button to delete one showing in its row of the
-list as the pointer is over it, deleting it, once confirmed, here and its
-remote's, on the remote too, as `git branch -d` does, so neither unless merged
-into the branch checked out; fetches, pruning branches gone from the remote,
-pulls and pushes, a branch without an upstream to the remote, `origin` or else
-the first; stashes changes, and applies, pops or drops the stash; shows how a
-file has changed, staged or not, in a tab, as it is clicked; stages a file as
-its box is ticked, and unstages it as it is unticked; discards a file's changes
-not staged, or every change, resetting the files git tracks to the commit
-checked out, moving files git does not track to the trash; and commits, with the
-message written above the button, those staged, or if none are, every change;
-the box and the button show only while something has changed, and the box is
-resized by dragging its top edge. The page's button counts the files that have
-changed. Git does not ask for passwords, as there is no terminal to ask in, so
-pushing and pulling need a credential helper or SSH keys.
+The sidebar's Git page runs `git` in the project's work tree: it switches and
+creates branches, and from a branch's menu in the list, merges it into the
+branch checked out, the branch here for a remote's that one tracks, or deletes
+it, once confirmed, here and its remote's, on the remote too, as `git branch -d`
+does, so neither unless merged into the branch checked out; fetches, pruning
+branches gone from the remote, pulls and pushes, a branch without an upstream to
+the remote, `origin` or else the first; stashes changes, and applies, pops or
+drops the stash; shows how a file has changed, staged or not, in a tab, as it is
+clicked; stages a file as its box is ticked, and unstages it as it is unticked;
+discards a file's changes not staged, or every change, resetting the files git
+tracks to the commit checked out, moving files git does not track to the trash;
+and commits, with the message written above the button, those staged, or if none
+are, every change; the box and the button show only while something has changed,
+and the box is resized by dragging its top edge. The page's button counts the
+files that have changed. Git does not ask for passwords, as there is no terminal
+to ask in, so pushing and pulling need a credential helper or SSH keys.
 
 Images, such as PNG, JPEG and SVG files, open as pictures to look at, scaled
 down to fit the tab, and shown anew as they change on disk. An SVG file opens as
