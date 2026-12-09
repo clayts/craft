@@ -451,7 +451,8 @@ impl Branch {
 }
 
 /// The branches of the work tree at `top`: its own, and its remotes' that it
-/// has none of the same name for, together, by name.
+/// has none of the same name for, one of each name, `origin`'s if it has it,
+/// together, by name without the remote's.
 pub async fn branches(top: &Path) -> Result<Vec<Branch>, String> {
     let out = run(
         top,
@@ -496,8 +497,12 @@ fn parse_branches(out: &str) -> Vec<Branch> {
         }
     }
     remote.retain(|theirs| !local.iter().any(|ours| ours.name == theirs.short()));
+    // One of each name, `origin`'s if it has it.
+    let elsewhere = |branch: &Branch| branch.remote.as_deref() != Some("origin");
+    remote.sort_by(|a, b| (a.short().cmp(b.short())).then_with(|| elsewhere(a).cmp(&elsewhere(b))));
+    remote.dedup_by(|a, b| a.short() == b.short());
     local.extend(remote);
-    local.sort_by(|a, b| a.name.cmp(&b.name));
+    local.sort_by(|a, b| a.short().cmp(b.short()));
     local
 }
 
@@ -652,13 +657,13 @@ mod tests {
         assert_eq!(
             branches,
             vec![
-                branch("feature", false, None),
                 branch("fork/docs", false, Some("fork")),
-                branch("fork/fix", false, Some("fork")),
-                branch("main", true, None),
+                branch("feature", false, None),
                 branch("origin/fix", false, Some("origin")),
+                branch("main", true, None),
             ]
         );
+        assert_eq!(branches[2].short(), "fix");
     }
 
     #[test]

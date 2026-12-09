@@ -1060,7 +1060,8 @@ fn branch_popover(actions: &gio::SimpleActionGroup) -> (gtk::Popover, gtk::ListB
 }
 
 /// Lists `branches` in `list`, the work tree's own and its remotes'
-/// together, by name, the one checked out marked.
+/// together, each by its name without its remote's, which its tooltip
+/// gives in full, the one checked out marked.
 fn fill_branches(list: &gtk::ListBox, branches: &[Branch]) {
     for branch in branches {
         let check = gtk::Image::builder()
@@ -1068,7 +1069,7 @@ fn fill_branches(list: &gtk::ListBox, branches: &[Branch]) {
             .opacity(if branch.current { 1.0 } else { 0.0 })
             .build();
         let name = gtk::Label::builder()
-            .label(&branch.name)
+            .label(branch.short())
             .xalign(0.0)
             .hexpand(true)
             .ellipsize(pango::EllipsizeMode::End)
