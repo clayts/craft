@@ -1025,7 +1025,7 @@ fn branch_popover(actions: &gio::SimpleActionGroup) -> (gtk::Popover, gtk::ListB
     let content = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .spacing(6)
-        .width_request(240)
+        .width_request(320)
         .build();
     content.append(&scrolled);
     content.append(&new);
@@ -1061,7 +1061,7 @@ fn branch_popover(actions: &gio::SimpleActionGroup) -> (gtk::Popover, gtk::ListB
 
 /// Lists `branches` in `list`: those here that track none of the remotes'
 /// branches, under a heading saying so, then each remote's, under its name,
-/// the one checked out marked. A remote's switches to the branch here that
+/// the one checked out on a grey background. A remote's switches to the branch here that
 /// tracks it, or makes one to.
 fn fill_branches(list: &gtk::ListBox, branches: &[Branch]) {
     let mut group = None;
@@ -1084,25 +1084,20 @@ fn fill_branches(list: &gtk::ListBox, branches: &[Branch]) {
             );
             group = Some(place);
         }
-        let check = gtk::Image::builder()
-            .icon_name("object-select-symbolic")
-            .opacity(if branch.current { 1.0 } else { 0.0 })
-            .build();
         let name = gtk::Label::builder()
             .label(&branch.name)
             .xalign(0.0)
             .hexpand(true)
             .ellipsize(pango::EllipsizeMode::End)
             .build();
-        let content = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        content.append(&check);
-        content.append(&name);
         let full_name = branch.full_name();
         let row = gtk::ListBoxRow::builder()
-            .child(&content)
+            .child(&name)
             .tooltip_text(&full_name)
             .build();
-        if !branch.current {
+        if branch.current {
+            row.add_css_class("current-branch");
+        } else {
             let (action, target) = match &branch.local {
                 Some(local) => ("git.switch", local.clone()),
                 None => ("git.track", full_name),

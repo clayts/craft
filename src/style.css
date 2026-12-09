@@ -48,6 +48,12 @@ listview.navigation-sidebar > row {
   min-height: 30px;
 }
 
+/* The branch checked out, in the list of branches, is on a light grey, as a
+   selected row of a sidebar is. */
+list.navigation-sidebar > row.current-branch {
+  background-color: alpha(currentColor, 0.1);
+}
+
 /* A file tree row's mark for what servers find wrong in its file, or in
    files in its folder: a dot in the colour of the worst. */
 .problem-dot {
