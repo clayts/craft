@@ -184,7 +184,7 @@ pub async fn confirm(
 pub const STAGE_ICON: &str = "craft-stage-symbolic";
 pub const UNSTAGE_ICON: &str = "craft-unstage-symbolic";
 pub const DISCARD_ICON: &str = "craft-discard-symbolic";
-pub const GO_TO_ICON: &str = "craft-link-symbolic";
+pub const GO_TO_ICON: &str = "adw-external-link-symbolic";
 
 /// The style of a button made with [`click_twice`], clicked once: a
 /// destructive button's.
