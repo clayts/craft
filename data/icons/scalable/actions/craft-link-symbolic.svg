@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg height="16px" viewBox="0 0 16 16" width="16px" xmlns="http://www.w3.org/2000/svg">
+    <g transform="rotate(-45 8 8)" fill="#222222" fill-rule="evenodd">
+        <path d="m -0.5 5.25 h 5.5 a 2.75 2.75 0 0 1 0 5.5 h -5.5 a 2.75 2.75 0 0 1 0 -5.5 z m 0 1.75 h 5.5 a 1 1 0 0 1 0 2 h -5.5 a 1 1 0 0 1 0 -2 z" transform="translate(2.75 0)"/>
+        <path d="m 8.25 5.25 h 5.5 a 2.75 2.75 0 0 1 0 5.5 h -5.5 a 2.75 2.75 0 0 1 0 -5.5 z m 0 1.75 h 5.5 a 1 1 0 0 1 0 2 h -5.5 a 1 1 0 0 1 0 -2 z"/>
+    </g>
+</svg>

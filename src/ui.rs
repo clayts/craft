@@ -181,10 +181,10 @@ pub async fn confirm(
 
 /// The icons of what stages changes, unstages them, discards them, and goes
 /// to them.
-pub const STAGE_ICON: &str = "list-add-symbolic";
-pub const UNSTAGE_ICON: &str = "list-remove-symbolic";
+pub const STAGE_ICON: &str = "craft-stage-symbolic";
+pub const UNSTAGE_ICON: &str = "craft-unstage-symbolic";
 pub const DISCARD_ICON: &str = "craft-discard-symbolic";
-pub const GO_TO_ICON: &str = "go-jump-symbolic";
+pub const GO_TO_ICON: &str = "craft-link-symbolic";
 
 /// The style of a button made with [`click_twice`], clicked once: a
 /// destructive button's.
