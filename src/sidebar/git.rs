@@ -28,6 +28,9 @@ use crate::window::Window;
 /// burst of changes, as committing makes, asks once.
 const SETTLE: Duration = Duration::from_millis(200);
 
+/// How long git is at work for the page before a spinner says so.
+const SPIN: Duration = Duration::from_millis(400);
+
 /// Which of the lists of changed files, in the order they show, a file is
 /// in.
 #[derive(Clone, Copy, PartialEq)]
@@ -115,10 +118,15 @@ struct Inner {
     push: gtk::Button,
     /// The page's actions, under `git`.
     actions: gio::SimpleActionGroup,
-    /// Whether git is at work for the page, which then waits for it.
+    /// Whether git is at work for the page, which then waits for it, doing
+    /// nothing else asked meanwhile.
     busy: Cell<bool>,
-    /// The button to fetch, or while git is at work, a spinner.
+    /// The button to fetch, or while git has been at work a while, a
+    /// spinner.
     fetching: gtk::Stack,
+    /// How long until the spinner shows, so that quick work, such as
+    /// staging, does not flash it.
+    spin: Timer,
     /// The popover for switching branches, closed as one is chosen.
     branches: gtk::Popover,
     refreshing: Latest,
@@ -196,6 +204,7 @@ impl Default for Git {
             push,
             actions,
             busy: Cell::new(false),
+            spin: Timer::default(),
             fetching,
             branches: popover.clone(),
             refreshing: Latest::default(),
@@ -379,11 +388,14 @@ impl Inner {
         self.monitor.replace(Some((dir.to_owned(), monitor)));
     }
 
-    /// Enables what can be done now: nothing while git is at work.
+    /// Enables what can be done now. While git is at work, all stays as
+    /// it was, so that quick work does not flash the buttons insensitive,
+    /// as [`Self::run`] waits for it anyway.
     fn update_actions(&self) {
-        let busy = self.busy.get();
-        self.fetching
-            .set_visible_child_name(if busy { "busy" } else { "fetch" });
+        if !self.busy.get() {
+            self.spin.stop();
+            self.fetching.set_visible_child_name("fetch");
+        }
         let repository = self.top.borrow().is_some();
         let state = State::of(&self.status.borrow());
         let committed = self.status.borrow().commit.is_some();
@@ -393,28 +405,25 @@ impl Inner {
         self.foot
             .set_visible(repository && (state.staged || state.merging));
         for name in self.actions.list_actions() {
-            let enabled = !busy
-                && match name.as_str() {
-                    "init" => !repository,
-                    "commit" => repository && !state.conflicted && (state.staged || state.merging),
-                    "stage-all" => repository && state.unstaged,
-                    "unstage-all" => repository && state.staged,
-                    // Not once pushed, which only a force push would undo.
-                    "undo-commit" => {
-                        let status = self.status.borrow();
-                        repository
-                            && committed
-                            && !state.merging
-                            && (status.upstream.is_none() || status.ahead > 0)
-                    }
-                    "stash" => repository && (state.staged || state.unstaged),
-                    "reset" => {
-                        repository
-                            && committed
-                            && (state.staged || state.unstaged || state.conflicted)
-                    }
-                    _ => repository,
-                };
+            let enabled = match name.as_str() {
+                "init" => !repository,
+                "commit" => repository && !state.conflicted && (state.staged || state.merging),
+                "stage-all" => repository && state.unstaged,
+                "unstage-all" => repository && state.staged,
+                // Not once pushed, which only a force push would undo.
+                "undo-commit" => {
+                    let status = self.status.borrow();
+                    repository
+                        && committed
+                        && !state.merging
+                        && (status.upstream.is_none() || status.ahead > 0)
+                }
+                "stash" => repository && (state.staged || state.unstaged),
+                "reset" => {
+                    repository && committed && (state.staged || state.unstaged || state.conflicted)
+                }
+                _ => repository,
+            };
             if let Some(action) = self
                 .actions
                 .lookup_action(&name)
@@ -438,7 +447,12 @@ impl Inner {
             return;
         }
         self.branches.popdown();
-        self.update_actions();
+        let later = Rc::downgrade(self);
+        self.spin.start(SPIN, move || {
+            if let Some(inner) = later.upgrade().filter(|inner| inner.busy.get()) {
+                inner.fetching.set_visible_child_name("busy");
+            }
+        });
         let inner = Rc::downgrade(self);
         glib::spawn_future_local(async move {
             let result = task.await;
