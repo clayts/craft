@@ -33,7 +33,8 @@
         default = pkgs.mkShell {
           inputsFrom = [ self.packages.${pkgs.stdenv.hostPlatform.system}.default ];
           # With language servers for each kind of file in the project: Rust,
-          # Nix, TOML, CSS and JSON.
+          # Nix, TOML, CSS, JSON, XML and Markdown, and linters: clippy, which
+          # rust-analyzer runs, and rumdl.
           packages = with pkgs; [
             clippy
             nixd
@@ -43,6 +44,8 @@
             taplo
             vscode-langservers-extracted
             lemminx
+            marksman
+            rumdl
           ];
           env.RUST_SRC_PATH = "${pkgs.rustPlatform.rustLibSrc}";
           # Find GTK's GSettings schemas under `cargo run`, as the package's

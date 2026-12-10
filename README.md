@@ -45,9 +45,17 @@ last folder's window, or else in a new one.
 Language servers are found on the `PATH`, as direnv sets it for the project if
 it has an `.envrc`, so they can come from its development shell. The servers
 Craft looks for, and each language's identifier, are listed in
-[`src/lsp/mod.rs`](src/lsp/mod.rs). Spell checking uses the dictionaries Enchant
-finds, such as Hunspell's. Launch Terminal opens `xdg-terminal-exec`, if it is
-installed, or else the first common terminal found.
+[`src/lsp/mod.rs`](src/lsp/mod.rs). Beside a language's server, Craft runs its
+linters, where they are found: rumdl for Markdown, Ruff for Python, Biome for
+JavaScript, TypeScript, JSON and CSS, and TFLint for Terraform. What they find
+wrong is underlined, with their fixes among the code actions, and they format
+files that the language's server does not, as rumdl does Markdown and Ruff
+Python. A linter not found is no error. Other linters are run by servers:
+rust-analyzer runs clippy, bash-language-server ShellCheck, clangd clang-tidy,
+and ruby-lsp RuboCop, where they are installed. Spell checking uses the
+dictionaries Enchant finds, such as Hunspell's. Launch Terminal opens
+`xdg-terminal-exec`, if it is installed, or else the first common terminal
+found.
 
 The sidebar's Git page runs `git` in the project's work tree: it switches and
 creates branches, and from a branch's menu in the list, merges it into the
@@ -118,8 +126,12 @@ optional:
     "c": ["clangd", "--background-index"],
     "markdown": null
   },
+  "linters": {
+    "python": [["ruff", "server"], ["pylint-ls"]],
+    "typescript": []
+  },
   "settings": {
-    "rust-analyzer": { "rust-analyzer": { "check": { "command": "clippy" } } }
+    "rust-analyzer": { "rust-analyzer": { "cargo": { "features": "all" } } }
   },
   "theme": {
     "function, method": { "light": "#1c71d8", "dark": "#62a0ea" },
@@ -157,15 +169,20 @@ optional:
 - `margin` marks how many characters wide text should be, up to 1000, with a
   line down editors' text where it ends, and the text beyond shaded, in the
   scheme's colours. Without it, nothing is marked.
-- `format_on_save`, on unless `false`, has the language server format a file
-  as it is saved.
+- `format_on_save`, on unless `false`, has the language server, or else a
+  linter, format a file as it is saved.
 - `signature_help`, on unless `false`, shows what a call takes as you type its
   arguments.
 - `servers` gives a language, by its identifier or GtkSourceView's, the command
   line of its server, or `null` for none. Languages given the same command line
   share a server.
+- `linters` gives a language, by its identifier or GtkSourceView's, the command
+  lines of its linters, in place of Craft's, or `[]` for none. Languages given
+  the same command line share a linter.
 - `settings` gives a server, by its program's name, the settings its
-  documentation describes.
+  documentation describes, over Craft's own: for rust-analyzer to check with
+  clippy, `{ "rust-analyzer": { "check": { "command": "clippy" } } }`, which
+  `"command": "check"` undoes.
 - `theme` styles what servers pick out, in place of
   [`src/theme.json`](src/theme.json). A selector is a token type, or `*` for
   any, then any modifiers, each after a dot; several, separated by commas,

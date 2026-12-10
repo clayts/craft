@@ -49,6 +49,10 @@ const MAX_UNDERLINED: usize = 2000;
 
 pub struct Document {
     client: Rc<Client>,
+    /// Whether the client is a linter's, which only finds what is wrong,
+    /// fixes it and formats, leaving highlighting, completion and the rest
+    /// to the language's server.
+    lints: bool,
     editor: glib::WeakRef<Editor>,
     uri: Uri,
     language: &'static str,
@@ -86,8 +90,28 @@ pub struct Description {
 
 impl Document {
     /// Connects `editor`, whose file is in the LSP language `language`, to
-    /// `client`.
+    /// `client`, its language's server.
     pub(super) fn new(client: &Rc<Client>, editor: &Editor, language: &'static str) -> Rc<Self> {
+        Self::make(client, editor, language, false)
+    }
+
+    /// Connects `editor`, whose file is in the LSP language `language`, to
+    /// `client`, a linter.
+    pub(super) fn linting(
+        client: &Rc<Client>,
+        editor: &Editor,
+        language: &'static str,
+    ) -> Rc<Self> {
+        Self::make(client, editor, language, true)
+    }
+
+    /// The document in its place, for `editor`, connected to `client`, as
+    /// its server restarts.
+    pub(super) fn reopen(&self, client: &Rc<Client>, editor: &Editor) -> Rc<Self> {
+        Self::make(client, editor, self.language, self.lints)
+    }
+
+    fn make(client: &Rc<Client>, editor: &Editor, language: &'static str, lints: bool) -> Rc<Self> {
         let buffer = editor.buffer();
         let view = editor.view();
         let document = Rc::new_cyclic(|this: &Weak<Self>| {
@@ -140,6 +164,7 @@ impl Document {
             });
             Self {
                 client: Rc::clone(client),
+                lints,
                 editor: editor.downgrade(),
                 uri: uri(&editor.file()),
                 language,
@@ -157,7 +182,9 @@ impl Document {
                 diagnostics: RefCell::default(),
             }
         });
-        view.completion().add_provider(&document.completion);
+        if !lints {
+            view.completion().add_provider(&document.completion);
+        }
         client.add(&document.uri, &document);
         document
     }
@@ -185,6 +212,17 @@ impl Document {
 
     pub(super) fn language(&self) -> &'static str {
         self.language
+    }
+
+    /// Whether the server it is with is a linter.
+    pub fn lints(&self) -> bool {
+        self.lints
+    }
+
+    /// Whether it highlights the text as the server picks it out, as a
+    /// linter's does not.
+    fn highlights(&self) -> bool {
+        !self.lints
     }
 
     pub fn encoding(&self) -> Encoding {
@@ -218,7 +256,9 @@ impl Document {
                     self.text(),
                 ),
             });
-        self.highlighter.refresh(self);
+        if self.highlights() {
+            self.highlighter.refresh(self);
+        }
     }
 
     /// Forgets the server's copy, which it lost by stopping.
@@ -230,7 +270,7 @@ impl Document {
 
     /// Highlights the text anew, as the server asks, once it has the text.
     pub(super) fn rehighlight(&self) {
-        if self.opened.get() {
+        if self.opened.get() && self.highlights() {
             self.highlighter.refresh(self);
         }
     }
@@ -277,7 +317,9 @@ impl Document {
     /// to `text`: has the tokens there highlighted anew, and sends it, for
     /// servers that take edits.
     fn edited(&self, start: &gtk::TextIter, end: &gtk::TextIter, text: &str) {
-        self.highlighter.touch(&self.buffer, start, end);
+        if self.highlights() {
+            self.highlighter.touch(&self.buffer, start, end);
+        }
         if self.opened.get() && self.sync_kind() == Some(TextDocumentSyncKind::INCREMENTAL) {
             let encoding = self.client.encoding();
             let range = Range::new(encoding.position(start), encoding.position(end));
@@ -337,7 +379,9 @@ impl Document {
                 text_document: VersionedTextDocumentIdentifier::new(self.uri.clone(), version),
                 content_changes: vec![change],
             });
-        self.highlighter.schedule();
+        if self.highlights() {
+            self.highlighter.schedule();
+        }
         version
     }
 
@@ -871,7 +915,9 @@ impl Drop for Document {
         if let Some(restyler) = self.restyler.take() {
             adw::StyleManager::default().disconnect(restyler);
         }
-        self.view.completion().remove_provider(&self.completion);
+        if !self.lints {
+            self.view.completion().remove_provider(&self.completion);
+        }
         self.clear_diagnostics();
         self.highlighter.clear(&self.buffer);
         if self.takes(|_| true) {

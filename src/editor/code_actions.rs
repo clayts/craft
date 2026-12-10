@@ -1,5 +1,5 @@
 //! Code actions: the right-click menu's submenu of what the language server
-//! offers to do at the cursor, or with the selection.
+//! and linters offer to do at the cursor, or with the selection.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -89,15 +89,23 @@ impl Offered {
         gio::MenuItem::new_submenu(Some("Code _Actions"), &self.0.menu)
     }
 
-    /// Asks what `editor`'s server offers to do with its selection, or at its
-    /// cursor, and lists it, preferred actions first.
+    /// Asks what `editor`'s server and linters offer to do with its
+    /// selection, or at its cursor, and lists it, preferred actions first.
     pub fn offer(&self, editor: &Editor) {
         self.withdraw();
-        let Some(document) = editor.document() else {
+        let documents = editor.documents();
+        if documents.is_empty() {
             return;
-        };
+        }
         let (start, end) = editor.selection();
-        let request = document.code_actions(&start, &end);
+        let requests: Vec<_> = (documents.iter())
+            .map(|document| document.code_actions(&start, &end))
+            .collect();
+        let request = async move {
+            (futures_util::future::join_all(requests).await.into_iter())
+                .flatten()
+                .collect::<Vec<_>>()
+        };
         let inner = &self.0;
         inner.at.set(Some(bounds(editor.buffer().upcast_ref())));
         inner.says_none.set(false);

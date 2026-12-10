@@ -240,8 +240,9 @@ impl Hover {
             return;
         };
         let document = editor.document();
+        let documents = editor.documents();
         let spelling = editor.spelling();
-        if document.is_none() && spelling.is_none() {
+        if documents.is_empty() && spelling.is_none() {
             return;
         }
         let view = editor.view();
@@ -249,10 +250,10 @@ impl Hover {
             return;
         };
         // Spaces have nothing to describe, but may have diagnostics, of what
-        // is missing there.
-        let messages = (document.as_ref())
-            .map(|document| document.diagnostics_at(&iter))
-            .unwrap_or_default();
+        // is missing there, as the server or linters find.
+        let messages: Vec<_> = (documents.iter())
+            .flat_map(|document| document.diagnostics_at(&iter))
+            .collect();
         let misspelled = (spelling.as_ref()).and_then(|spelling| misspelling(spelling, &iter));
         let space = iter.char().is_whitespace();
         if space && messages.is_empty() {
@@ -261,10 +262,17 @@ impl Hover {
         let description = (document.as_ref())
             .filter(|_| !space)
             .map(|document| document.hover(&iter));
-        // And the server's fixes for what it finds wrong there.
-        let fixes = (document.as_ref())
-            .filter(|_| !messages.is_empty())
-            .map(|document| document.code_actions(&iter, &iter));
+        // And the fixes for what they find wrong there.
+        let fixes = (!messages.is_empty()).then(|| {
+            let requests: Vec<_> = (documents.iter())
+                .map(|document| document.code_actions(&iter, &iter))
+                .collect();
+            async move {
+                (futures_util::future::join_all(requests).await.into_iter())
+                    .flatten()
+                    .collect::<Vec<_>>()
+            }
+        });
         let encoding = document.map_or(Encoding::Utf16, |document| document.encoding());
         let (start, end) = word(&iter);
         let (at, start, end) = (iter.offset(), start.offset(), end.offset());

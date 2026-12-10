@@ -78,9 +78,14 @@ pub struct Config {
     /// none, by the language's LSP or `GtkSourceView` identifier.
     #[serde(default)]
     pub servers: BTreeMap<String, Option<Vec<String>>>,
-    /// Each server's settings, as it documents them, by the name of its
-    /// program.
+    /// The command lines to run a language's linters with, in place of
+    /// Craft's, none for none, by the language's LSP or `GtkSourceView`
+    /// identifier.
     #[serde(default)]
+    pub linters: BTreeMap<String, Vec<Vec<String>>>,
+    /// Each server's settings, as it documents them, by the name of its
+    /// program, over those Craft gives.
+    #[serde(default = "default_settings", deserialize_with = "over_defaults")]
     pub settings: BTreeMap<String, serde_json::Value>,
 }
 
@@ -101,6 +106,44 @@ impl Config {
 
 fn yes() -> bool {
     true
+}
+
+/// The settings Craft gives servers, by the name of their programs: for
+/// rust-analyzer to check with clippy, Rust's linter, rather than `cargo
+/// check`.
+fn default_settings() -> BTreeMap<String, serde_json::Value> {
+    serde_json::from_str(
+        r#"{ "rust-analyzer": { "rust-analyzer": { "check": { "command": "clippy" } } } }"#,
+    )
+    .expect("the default settings are JSON")
+}
+
+/// The settings given, over the defaults: each object's members over the
+/// default's, and anything else in place of it.
+fn over_defaults<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<BTreeMap<String, serde_json::Value>, D::Error> {
+    let given = BTreeMap::<String, serde_json::Value>::deserialize(deserializer)?;
+    let mut settings = default_settings();
+    for (program, value) in given {
+        merge(
+            settings.entry(program).or_insert(serde_json::Value::Null),
+            value,
+        );
+    }
+    Ok(settings)
+}
+
+/// Puts `over` over `base`.
+fn merge(base: &mut serde_json::Value, over: serde_json::Value) {
+    match (base, over) {
+        (serde_json::Value::Object(base), serde_json::Value::Object(over)) => {
+            for (key, value) in over {
+                merge(base.entry(key).or_insert(serde_json::Value::Null), value);
+            }
+        }
+        (base, over) => *base = over,
+    }
 }
 
 /// The colour of each kind of problem's underline, in light and dark, where
@@ -243,7 +286,8 @@ mod tests {
         assert!(config.theme.is_none());
         assert!(config.themes.is_empty());
         assert!(config.servers.is_empty());
-        assert!(config.settings.is_empty());
+        assert!(config.linters.is_empty());
+        assert_eq!(config.settings, super::default_settings());
         assert_eq!(config.scheme, None);
         assert_eq!(config.underlines.error, None);
         assert!(config.format_on_save);
@@ -312,6 +356,43 @@ mod tests {
         assert!(config.themes["rust"].get().contains("macro"));
         assert_eq!(config.servers["python"], Some(vec!["pylsp".to_owned()]));
         assert_eq!(config.servers["markdown"], None);
+    }
+
+    #[test]
+    fn settings_go_over_the_defaults() {
+        let config = parse(
+            r#"{
+                "settings": {
+                    "rust-analyzer": { "rust-analyzer": { "cargo": { "features": "all" } } },
+                    "nixd": { "nixd": { "formatting": { "command": ["nixfmt"] } } }
+                }
+            }"#,
+        )
+        .unwrap();
+        let rust = &config.settings["rust-analyzer"]["rust-analyzer"];
+        assert_eq!(rust["check"]["command"], "clippy");
+        assert_eq!(rust["cargo"]["features"], "all");
+        assert_eq!(
+            config.settings["nixd"]["nixd"]["formatting"]["command"][0],
+            "nixfmt"
+        );
+        let checking = parse(
+            r#"{ "settings": { "rust-analyzer": { "rust-analyzer": { "check": { "command": "check" } } } } }"#,
+        )
+        .unwrap();
+        assert_eq!(
+            checking.settings["rust-analyzer"]["rust-analyzer"]["check"]["command"],
+            "check"
+        );
+    }
+
+    #[test]
+    fn reads_linters() {
+        let config =
+            parse(r#"{ "linters": { "python": [["ruff", "server"]], "markdown": [] } }"#).unwrap();
+        assert_eq!(config.linters["python"], [vec!["ruff", "server"]]);
+        assert_eq!(config.linters["markdown"].len(), 0);
+        assert!(parse(r#"{ "linters": { "python": ["ruff"] } }"#).is_err());
     }
 
     #[test]

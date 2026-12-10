@@ -78,6 +78,8 @@ mod imp {
         pub(super) waiting: RefCell<Vec<futures_channel::oneshot::Sender<()>>>,
         /// The file as its language server has it, if one is running.
         pub(super) document: RefCell<Option<Rc<Document>>>,
+        /// The file as its language's linters see it.
+        pub(super) linters: RefCell<Vec<Rc<Document>>>,
         /// The spellchecker, off until turned on in the menu.
         pub(super) spelling: OnceCell<libspelling::TextBufferAdapter>,
         /// The right-click menu's code actions.
@@ -214,6 +216,7 @@ mod imp {
         fn dispose(&self) {
             // While the view is intact for the document to detach from it.
             self.document.take();
+            self.linters.take();
             // The editor's popovers, such as the hover's, as a bin unparents
             // only its child.
             let mut child = self.obj().first_child();
@@ -554,12 +557,13 @@ impl Editor {
     }
 
     /// Readies the menu as it opens: Go to Definition and Code Actions, where
-    /// the file's server does them, and spelling corrections.
+    /// the file's server or linters do them, and spelling corrections.
     fn menu_opening(&self) {
         let imp = self.imp();
         let symbols = (self.document()).is_some_and(|document| document.finds_symbols());
-        let formats = (self.document()).is_some_and(|document| document.formats());
-        let actions = (self.document()).is_some_and(|document| document.offers_code_actions());
+        let documents = self.documents();
+        let formats = documents.iter().any(|document| document.formats());
+        let actions = (documents.iter()).any(|document| document.offers_code_actions());
         if let (Some(section), Some(offered)) = (imp.server_section.get(), imp.code_actions.get()) {
             section.remove_all();
             if symbols {
@@ -602,6 +606,32 @@ impl Editor {
 
     pub fn set_document(&self, document: Option<Rc<Document>>) {
         self.imp().document.replace(document);
+    }
+
+    pub fn set_linters(&self, linters: Vec<Rc<Document>>) {
+        self.imp().linters.replace(linters);
+    }
+
+    /// The file as its server sees it, then as its linters do.
+    pub fn documents(&self) -> Vec<Rc<Document>> {
+        let imp = self.imp();
+        (imp.document.borrow().iter().cloned())
+            .chain(imp.linters.borrow().iter().cloned())
+            .collect()
+    }
+
+    /// Puts `new` in the place of `old`, one of its documents, as their server
+    /// restarts.
+    pub fn replace_document(&self, old: &Rc<Document>, new: Rc<Document>) {
+        let imp = self.imp();
+        if (imp.document.borrow().as_ref()).is_some_and(|document| Rc::ptr_eq(document, old)) {
+            imp.document.replace(Some(new));
+            return;
+        }
+        let mut linters = imp.linters.borrow_mut();
+        if let Some(linter) = linters.iter_mut().find(|linter| Rc::ptr_eq(linter, old)) {
+            *linter = new;
+        }
     }
 
     /// A count of the text's changes, to tell whether it has changed since.
@@ -708,7 +738,7 @@ impl Editor {
         drop(saving);
         if result.is_ok() {
             self.imp().saved.set(true);
-            if let Some(document) = self.document() {
+            for document in self.documents() {
                 document.saved();
             }
         }
@@ -869,16 +899,18 @@ impl Editor {
         self.keep_on_disk();
         buffer.set_modified(false);
         imp.banner.set_revealed(false);
-        // As the file is as saved, its server checks it as it would then.
-        if let Some(document) = self.document() {
+        // As the file is as saved, its servers check it as they would then.
+        for document in self.documents() {
             document.saved();
         }
     }
 
-    /// Has the file's server format it, if it answers in time and the text
-    /// has not changed meanwhile.
+    /// Has the file's server format it, or else the first of its linters
+    /// that formats, if it answers in time and the text has not changed
+    /// meanwhile.
     pub async fn format(&self) {
-        let Some(document) = self.document() else {
+        let Some(document) = (self.documents().into_iter()).find(|document| document.formats())
+        else {
             return;
         };
         let imp = self.imp();

@@ -44,15 +44,16 @@ impl Origin {
     }
 
     /// Whether `editor`'s text may still be the server's `version` of it:
-    /// unless the editor's document is with the server, and at another
-    /// version, as the text has changed since the server made the edit.
+    /// unless one of the editor's documents is with the server, and at
+    /// another version, as the text has changed since the server made the
+    /// edit.
     pub fn is_current(&self, editor: &Editor, version: i32) -> bool {
-        let Some(document) = editor.document() else {
+        let Some(client) = self.client.upgrade() else {
             return true;
         };
-        let theirs =
-            (self.client.upgrade()).is_some_and(|client| Rc::ptr_eq(&client, document.client()));
-        !theirs || document.version() == version
+        (editor.documents().into_iter())
+            .find(|document| Rc::ptr_eq(&client, document.client()))
+            .is_none_or(|document| document.version() == version)
     }
 }
 

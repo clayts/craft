@@ -1,6 +1,6 @@
-//! Language server support: a window runs a server per language, for its
-//! project folder if it shows one, found on the project's `PATH`, and connects
-//! each open file to its server.
+//! Language server support: a window runs a server per language, and the
+//! language's linters beside it, for its project folder if it shows one, found
+//! on the project's `PATH`, and connects each open file to them.
 
 mod actions;
 mod client;
@@ -47,10 +47,14 @@ type SharedEnvironment = Shared<LocalBoxFuture<'static, Rc<Environment>>>;
 
 /// A language server: the command lines to try, the first found on the
 /// project's `PATH` winning, the `GtkSourceView` languages it serves with the
-/// LSP identifier of each.
+/// LSP identifier of each, and whether it is a linter.
 struct Server {
     commands: &'static [&'static [&'static str]],
     languages: &'static [(&'static str, &'static str)],
+    /// Whether it lints, beside the language's server: it finds what else is
+    /// wrong, and fixes it, and formats where that server does not. A linter
+    /// not found is no error, as it is up to the project to have it.
+    lints: bool,
 }
 
 impl Server {
@@ -87,8 +91,48 @@ const fn known(
     Server {
         commands,
         languages,
+        lints: false,
     }
 }
+
+/// A linter Craft knows of, as [`Server`] says.
+const fn linter(
+    commands: &'static [&'static [&'static str]],
+    languages: &'static [(&'static str, &'static str)],
+) -> Server {
+    Server {
+        commands,
+        languages,
+        lints: true,
+    }
+}
+
+/// The linters Craft knows of, which speak LSP. Others are run by servers:
+/// bash-language-server runs `shellcheck`, clangd `clang-tidy`, and ruby-lsp
+/// `rubocop`, where they are installed, and rust-analyzer clippy, as Craft
+/// sets it to.
+const LINTERS: &[Server] = &[
+    linter(&[&["rumdl", "server"]], &[("markdown", "markdown")]),
+    linter(
+        &[&["ruff", "server"]],
+        &[("python3", "python"), ("python", "python")],
+    ),
+    linter(
+        &[&["biome", "lsp-proxy"]],
+        &[
+            ("js", "javascript"),
+            ("jsx", "javascriptreact"),
+            ("typescript", "typescript"),
+            ("typescript-jsx", "typescriptreact"),
+            ("json", "json"),
+            ("css", "css"),
+        ],
+    ),
+    linter(
+        &[&["tflint", "--langserver"]],
+        &[("terraform", "terraform")],
+    ),
+];
 
 /// The servers Craft knows of.
 const KNOWN: &[Server] = &[
@@ -324,7 +368,32 @@ const KNOWN: &[Server] = &[
 
 /// The servers to run: those Craft knows of, but for the languages the
 /// configuration gives servers of their own, or none.
-static SERVERS: LazyLock<Vec<Server>> = LazyLock::new(|| servers(&config::get().servers));
+static SERVERS: LazyLock<Vec<Server>> = LazyLock::new(|| {
+    let config = config::get();
+    let mut servers = servers(&config.servers);
+    servers.extend(linters(&config.linters));
+    servers
+});
+
+/// The languages Craft knows of identified as `id`, by either identifier.
+fn languages_of(id: &str) -> Vec<(&'static str, &'static str)> {
+    let mut languages: Vec<(&'static str, &'static str)> = Vec::new();
+    for &language in (KNOWN.iter().chain(LINTERS)).flat_map(|server| server.languages) {
+        let (name, known) = language;
+        if (name == id || known == id) && !languages.contains(&language) {
+            languages.push(language);
+        }
+    }
+    languages
+}
+
+/// A command line from the configuration, to last as long as Craft.
+fn leaked(command: &[String]) -> &'static [&'static str] {
+    (command.iter())
+        .map(|word| &*word.clone().leak())
+        .collect::<Vec<_>>()
+        .leak()
+}
 
 /// The servers Craft knows of, with `overrides`: for languages by their LSP
 /// or `GtkSourceView` identifiers, a command line to run a server with, or
@@ -332,7 +401,6 @@ static SERVERS: LazyLock<Vec<Server>> = LazyLock::new(|| servers(&config::get().
 /// What the configuration gives lasts as long as Craft, as servers' commands
 /// do.
 fn servers(overrides: &BTreeMap<String, Option<Vec<String>>>) -> Vec<Server> {
-    let leak = |text: &str| -> &'static str { text.to_owned().leak() };
     let overridden =
         |&(name, id): &(&str, &str)| overrides.contains_key(name) || overrides.contains_key(id);
     let mut servers: Vec<Server> = (KNOWN.iter())
@@ -348,37 +416,61 @@ fn servers(overrides: &BTreeMap<String, Option<Vec<String>>>) -> Vec<Server> {
         let Some(command) = command.as_deref().filter(|command| !command.is_empty()) else {
             continue;
         };
-        let command: &'static [&'static str] = command
-            .iter()
-            .map(|word| leak(word))
-            .collect::<Vec<_>>()
-            .leak();
-        let mut languages: Vec<_> = (KNOWN.iter())
-            .flat_map(|server| server.languages.iter().copied())
-            .filter(|(name, known)| name == id || known == id)
-            .collect();
-        if languages.is_empty() {
-            let id = leak(id);
-            languages.push((id, id));
-        }
-        if let Some(server) = servers
-            .iter_mut()
-            .find(|server| server.commands == [command])
-        {
-            server.languages = [server.languages, &languages].concat().leak();
-        } else {
-            servers.push(Server {
-                commands: vec![command].leak(),
-                languages: languages.leak(),
-            });
-        }
+        add(&mut servers, leaked(command), id, false);
     }
     servers
 }
 
-/// Whether Craft knows a server for the language identified as `id`.
+/// The linters to run: those Craft knows of, but for the languages the
+/// configuration gives linters of their own, or none, with those. Languages
+/// given the same command line share a linter.
+fn linters(overrides: &BTreeMap<String, Vec<Vec<String>>>) -> Vec<Server> {
+    let overridden =
+        |&(name, id): &(&str, &str)| overrides.contains_key(name) || overrides.contains_key(id);
+    let mut linters: Vec<Server> = (LINTERS.iter())
+        .map(|linter| Server {
+            languages: (linter.languages.iter().copied())
+                .filter(|language| !overridden(language))
+                .collect::<Vec<_>>()
+                .leak(),
+            ..*linter
+        })
+        .collect();
+    for (id, commands) in overrides {
+        for command in commands.iter().filter(|command| !command.is_empty()) {
+            add(&mut linters, leaked(command), id, true);
+        }
+    }
+    linters
+}
+
+/// Adds to `servers` the language identified as `id` as one that `command`
+/// serves, or lints if `lints`, the server running it if there is one.
+fn add(servers: &mut Vec<Server>, command: &'static [&'static str], id: &str, lints: bool) {
+    let mut languages = languages_of(id);
+    if languages.is_empty() {
+        let id: &'static str = id.to_owned().leak();
+        languages.push((id, id));
+    }
+    if let Some(server) = servers
+        .iter_mut()
+        .find(|server| server.commands == [command])
+    {
+        server.languages = [server.languages, &languages].concat().leak();
+    } else {
+        servers.push(Server {
+            commands: vec![command].leak(),
+            languages: languages.leak(),
+            lints,
+        });
+    }
+}
+
+/// Whether Craft knows a server or a linter for the language identified as
+/// `id`.
 fn is_known(id: &str) -> bool {
-    (KNOWN.iter()).any(|server| server.languages.iter().any(|&(_, known)| known == id))
+    (KNOWN.iter().chain(LINTERS))
+        .any(|server| server.languages.iter().any(|&(_, known)| known == id))
 }
 
 /// What is wrong with the servers and themes the configuration gives for
@@ -387,6 +479,7 @@ pub fn config_errors() -> impl Iterator<Item = String> {
     let languages = sourceview::LanguageManager::default();
     let config = config::get();
     let ids = (config.servers.keys().map(|id| ("servers", id)))
+        .chain(config.linters.keys().map(|id| ("linters", id)))
         .chain(config.themes.keys().map(|id| ("themes", id)));
     ids.filter(move |(_, id)| !is_known(id) && languages.language(id).is_none())
         .map(|(setting, id)| format!("{setting}: there is no language “{id}”"))
@@ -395,13 +488,28 @@ pub fn config_errors() -> impl Iterator<Item = String> {
 /// The server for the `GtkSourceView` language `language`, by index, with the
 /// language's LSP identifier.
 fn server_for(language: &str) -> Option<(usize, &'static str)> {
-    SERVERS.iter().enumerate().find_map(|(index, server)| {
-        let &(_, id) = server
-            .languages
-            .iter()
-            .find(|&&(name, _)| name == language)?;
-        Some((index, id))
-    })
+    serving(language).find(|&(index, _)| !SERVERS[index].lints)
+}
+
+/// The linters for the `GtkSourceView` language `language`, by index, with
+/// the language's LSP identifier.
+fn linters_for(language: &str) -> impl Iterator<Item = (usize, &'static str)> + '_ {
+    serving(language).filter(|&(index, _)| SERVERS[index].lints)
+}
+
+/// The servers and linters for the `GtkSourceView` language `language`, by
+/// index, with the language's LSP identifier.
+fn serving(language: &str) -> impl Iterator<Item = (usize, &'static str)> + '_ {
+    SERVERS
+        .iter()
+        .enumerate()
+        .filter_map(move |(index, server)| {
+            let &(_, id) = server
+                .languages
+                .iter()
+                .find(|&&(name, _)| name == language)?;
+            Some((index, id))
+        })
 }
 
 /// A window's language servers, by server.
@@ -434,46 +542,62 @@ impl Servers {
         }
     }
 
-    /// Connects `editor` to the server for its language, starting it if
-    /// needed. Its document, if any, goes first, for its server to hear it
-    /// close before another opens.
+    /// Connects `editor` to the server for its language, and its linters,
+    /// starting them if needed. Its documents, if any, go first, for their
+    /// servers to hear them close before others open.
     pub fn attach(&self, editor: &Editor) {
         editor.set_document(None);
-        let Some((index, language)) = editor.language().and_then(|name| server_for(&name)) else {
+        editor.set_linters(Vec::new());
+        let Some(name) = editor.language() else {
             return;
         };
+        if let Some((index, language)) = server_for(&name)
+            && let Some(client) = self.client(index)
+        {
+            editor.set_document(Some(Document::new(&client, editor, language)));
+        }
+        let linters = (linters_for(&name))
+            .filter_map(|(index, language)| {
+                let client = self.client(index)?;
+                Some(Document::linting(&client, editor, language))
+            })
+            .collect();
+        editor.set_linters(linters);
+    }
+
+    /// The client of the server or linter at `index`, started if need be,
+    /// unless it is known to be missing.
+    fn client(&self, index: usize) -> Option<Rc<Client>> {
         let server = &SERVERS[index];
-        let root = self.root.borrow().clone();
         let running = self
             .clients
             .borrow()
             .get(&index)
             .filter(|client| !client.is_stopped())
             .cloned();
-        let client = if let Some(client) = running {
-            client
-        } else {
-            let environment = self.environment();
-            // Once the environment is known, a missing server is too.
-            if let Some(environment) = environment.peek()
-                && environment.find(server.commands).is_none()
-            {
+        if running.is_some() {
+            return running;
+        }
+        let environment = self.environment();
+        // Once the environment is known, a missing server is too.
+        if let Some(environment) = environment.peek()
+            && environment.find(server.commands).is_none()
+        {
+            if !server.lints {
                 self.status.error(server.name(), &server.not_found());
-                return;
             }
-            let client = Client::start(server, root.as_ref(), environment, Rc::clone(&self.status));
-            let stopped = self.clients.borrow_mut().insert(index, Rc::clone(&client));
-            // The new server takes over the stopped one's files.
-            for document in stopped.iter().flat_map(|stopped| stopped.documents()) {
-                if let Some(editor) = document.editor() {
-                    let language = document.language();
-                    editor.set_document(None);
-                    editor.set_document(Some(Document::new(&client, &editor, language)));
-                }
+            return None;
+        }
+        let root = self.root.borrow().clone();
+        let client = Client::start(server, root.as_ref(), environment, Rc::clone(&self.status));
+        let stopped = self.clients.borrow_mut().insert(index, Rc::clone(&client));
+        // The new server takes over the stopped one's files.
+        for document in stopped.iter().flat_map(|stopped| stopped.documents()) {
+            if let Some(editor) = document.editor() {
+                editor.replace_document(&document, document.reopen(&client, &editor));
             }
-            client
-        };
-        editor.set_document(Some(Document::new(&client, editor, language)));
+        }
+        Some(client)
     }
 
     /// The project's environment, loaded once, or again after failing, in
@@ -575,6 +699,17 @@ mod tests {
             .collect()
     }
 
+    fn linter_overrides(pairs: &[(&str, &[&[&str]])]) -> BTreeMap<String, Vec<Vec<String>>> {
+        (pairs.iter())
+            .map(|&(id, commands)| {
+                let commands = (commands.iter())
+                    .map(|command| command.iter().map(|&w| w.to_owned()).collect())
+                    .collect();
+                (id.to_owned(), commands)
+            })
+            .collect()
+    }
+
     /// The server of the `GtkSourceView` language `name` in `servers`.
     fn server<'a>(servers: &'a [Server], name: &str) -> Option<&'a Server> {
         (servers.iter()).find(|server| server.languages.iter().any(|&(own, _)| own == name))
@@ -620,6 +755,45 @@ mod tests {
         assert_eq!(names.len(), count);
         assert!(
             (KNOWN.iter()).all(|server| server.commands.iter().all(|command| !command.is_empty()))
+        );
+    }
+
+    #[test]
+    fn linters_are_known_by_either_identifier_and_none_serve() {
+        assert!(is_known("markdown"));
+        assert_eq!(
+            languages_of("python"),
+            [("python3", "python"), ("python", "python")]
+        );
+        assert!(LINTERS.iter().all(|linter| linter.lints));
+        assert!(KNOWN.iter().all(|server| !server.lints));
+    }
+
+    #[test]
+    fn linter_overrides_replace_remove_and_add_linters() {
+        let linters = linters(&linter_overrides(&[
+            ("python", &[&["pylint-ls"], &["mypy-ls"]]),
+            ("markdown", &[]),
+            ("ini", &[&["ini-lint"]]),
+            ("rust", &[&["pylint-ls"]]),
+        ]));
+        let linting = |name: &str| -> Vec<&[&str]> {
+            (linters.iter())
+                .filter(|linter| linter.languages.iter().any(|&(own, _)| own == name))
+                .map(|linter| linter.commands[0])
+                .collect()
+        };
+        assert_eq!(linting("python3"), [&["pylint-ls"][..], &["mypy-ls"]]);
+        assert_eq!(linting("markdown").len(), 0);
+        assert_eq!(linting("ini"), [&["ini-lint"][..]]);
+        assert_eq!(linting("rust"), [&["pylint-ls"][..]]);
+        assert_eq!(linting("typescript"), [&["biome", "lsp-proxy"][..]]);
+        assert!(linters.iter().all(|linter| linter.lints));
+        // The language's server is still its server.
+        let servers = servers(&BTreeMap::new());
+        assert_eq!(
+            server(&servers, "markdown").unwrap().commands,
+            [&["marksman", "server"][..]]
         );
     }
 
