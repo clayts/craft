@@ -40,8 +40,8 @@ impl Line {
 #[derive(Debug, PartialEq)]
 pub struct Hunk {
     pub lines: Range<usize>,
-    /// The number of the line they start at in the work tree's version, or
-    /// in HEAD's if the work tree has none of them.
+    /// The numbers of the lines they start and end at in the work tree's
+    /// version, or in HEAD's if the work tree has none of them: `3 to 9`.
     pub header: String,
 }
 
@@ -468,13 +468,12 @@ fn hunks(lines: &[Line]) -> Vec<Hunk> {
                 .filter(|line| version(line))
                 .count()
         };
-        let start = if of(|line| line.worktree) > 0 {
-            worktree
-        } else {
-            head
+        let (start, count) = match of(|line| line.worktree) {
+            0 => (head, of(|line| line.head)),
+            count => (worktree, count),
         };
         hunks.push(Hunk {
-            header: (start + 1).to_string(),
+            header: span(start + 1, count),
             lines: range.clone(),
         });
         at = range.start;
@@ -506,22 +505,28 @@ fn plain(diffs: &[&[u8]]) -> (String, Vec<Row>) {
     (shown, tags.into_iter().map(Row::Other).collect())
 }
 
-/// A hunk's header, `line`, as the number of the line it starts at in the
-/// version it changes to, or the first it changes from if that has none of
-/// it: `60` of `@@ -60,6 +60,7 @@ fn main() {`.
+/// The lines from `start`, counted from 1, `count` of them, as a hunk's
+/// header says them: `3 to 9`.
+fn span(start: usize, count: usize) -> String {
+    format!("{start} to {}", start + count.max(1) - 1)
+}
+
+/// A hunk's header, `line`, as the numbers of the lines it starts and ends
+/// at in the version it changes to, or the one it changes from if that has
+/// none of it: `60 to 66` of `@@ -60,6 +60,7 @@ fn main() {`.
 fn header(line: &str) -> String {
-    let ranges: Vec<(&str, bool)> = (line.split_whitespace())
+    let ranges: Vec<(usize, usize)> = (line.split_whitespace())
         .skip(1)
         .take_while(|word| !word.starts_with('@'))
         .filter_map(|range| {
             let range = range.get(1..)?;
             let (start, count) = range.split_once(',').unwrap_or((range, "1"));
-            Some((start, count != "0"))
+            Some((start.parse().ok()?, count.parse().ok()?))
         })
         .collect();
-    let to = ranges.last().filter(|(_, any)| *any);
+    let to = ranges.last().filter(|(_, count)| *count > 0);
     to.or(ranges.first())
-        .map_or_else(String::new, |(start, _)| (*start).to_owned())
+        .map_or_else(String::new, |&(start, count)| span(start, count))
 }
 
 #[cfg(test)]
@@ -570,7 +575,7 @@ mod tests {
         // b, B staged; d, D and e not.
         assert_eq!(staged, [true, true, false, false, false]);
         assert_eq!(model.hunks.len(), 1);
-        assert_eq!(model.hunks[0].header, "1");
+        assert_eq!(model.hunks[0].header, "1 to 5");
         assert_eq!(model.check(Row::Header(0)), Some(Check::Mixed));
         assert_eq!(model.check(Row::Line(0)), None);
         // a b B c d D e: b is gone from the work tree, before B, its second
@@ -634,7 +639,7 @@ mod tests {
         untracked.index_mode = None;
         let model = Model::of(untracked).unwrap();
         assert_eq!(model.mode, "100755");
-        assert_eq!(model.hunks[0].header, "1");
+        assert_eq!(model.hunks[0].header, "1 to 2");
         assert_eq!(
             model.writes(&[0], Action::Stage).index,
             Content::Bytes(b"a\n".to_vec())
@@ -661,7 +666,7 @@ mod tests {
         let shown = Shown::of(diffs("", &unstaged));
         assert_eq!(
             shown.text,
-            "1\n a\n-b\n\\ No newline at end of file\n+b\n+c\n"
+            "1 to 3\n a\n-b\n\\ No newline at end of file\n+b\n+c\n"
         );
         assert_eq!(
             shown.rows,
@@ -691,7 +696,7 @@ mod tests {
             .iter()
             .map(|hunk| hunk.header.as_str())
             .collect();
-        assert_eq!(headers, ["1", "15"]);
+        assert_eq!(headers, ["1 to 5", "15 to 20"]);
     }
 
     #[test]
@@ -706,7 +711,7 @@ mod tests {
         conflicted.conflicted = true;
         let shown = Shown::of(conflicted);
         assert!(shown.model.is_none());
-        assert_eq!(shown.text, "1\n- a\n -b\n++c\n");
+        assert_eq!(shown.text, "1 to 2\n- a\n -b\n++c\n");
         assert_eq!(shown.rows[0], Row::Other(Some("hunk")));
         assert_eq!(Shown::of(diffs("", "")).text, "");
     }
@@ -715,11 +720,11 @@ mod tests {
     fn headers_are_their_line_numbers() {
         assert_eq!(
             header("@@ -60,6 +62,7 @@ fn main() -> glib::ExitCode {"),
-            "62"
+            "62 to 68"
         );
-        assert_eq!(header("@@@ -1,1 -1,1 +3,5 @@@"), "3");
-        assert_eq!(header("@@ -1 +1 @@"), "1");
-        assert_eq!(header("@@ -5,2 +4,0 @@"), "5");
+        assert_eq!(header("@@@ -1,1 -1,1 +3,5 @@@"), "3 to 7");
+        assert_eq!(header("@@ -1 +1 @@"), "1 to 1");
+        assert_eq!(header("@@ -5,2 +4,0 @@"), "5 to 6");
     }
 }
 

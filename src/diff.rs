@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use adw::prelude::*;
 use adw::subclass::prelude::*;
 use gtk::{gdk, gio, glib};
+use sourceview::prelude::*;
 
 use self::model::{Action, Check, Content, Row, Shown, Writes};
 use crate::git;
@@ -139,6 +140,10 @@ const COLORS: [(&str, &str, &str, Option<&str>); 3] = [
     ("hunk", "#77767b", "#9a9996", None),
 ];
 
+/// The tag for lines unchanged, around changes, faded as those not staged
+/// are, in the text's colour.
+const CONTEXT: &str = "context";
+
 /// How opaque what is not staged is, as the git page's list has it too.
 const FADED: f32 = 0.35;
 
@@ -198,6 +203,7 @@ impl Diff {
                 buffer.tag_table().add(&tag);
             }
         }
+        buffer.tag_table().add(&gtk::TextTag::new(Some(CONTEXT)));
         let style = adw::StyleManager::default();
         style.connect_dark_notify(glib::clone!(
             #[weak]
@@ -339,10 +345,14 @@ impl Diff {
                 (Row::Line(at), Some(model)) => {
                     let line = &model.lines[at];
                     let name = if line.head { "removed" } else { "added" };
-                    line.changed().then(|| tag_name(name, !line.staged()))
+                    Some(if line.changed() {
+                        tag_name(name, !line.staged())
+                    } else {
+                        CONTEXT.to_owned()
+                    })
                 }
-                (Row::Line(_), None) => None,
-                (Row::Other(tag), _) => tag.map(|tag| tag_name(tag, false)),
+                (Row::Line(_), None) | (Row::Other(None), _) => Some(CONTEXT.to_owned()),
+                (Row::Other(Some(tag)), _) => Some(tag_name(tag, false)),
             };
             let (Some(tag), Some(start), Some(mut end)) =
                 (tag, buffer.iter_at_line(line), buffer.iter_at_line(line))
@@ -465,7 +475,7 @@ impl Diff {
             None => (shown.rows[..=lines.start].iter())
                 .rposition(header)
                 .and_then(|at| shown.text.lines().nth(at))
-                .and_then(|header| header.trim().parse::<usize>().ok())
+                .and_then(|header| header.split_whitespace().next()?.parse::<usize>().ok())
                 .map_or(0, |line| line.saturating_sub(1)),
         };
         Some(Pick {
@@ -603,6 +613,19 @@ fn color_tags(buffer: &sourceview::Buffer, dark: bool) {
                 tag.set_paragraph_background_rgba(behind.map(|color| fade(color, faded)).as_ref());
             }
         }
+    }
+    // The scheme's text colour, or else Adwaita's, faded.
+    let text = (buffer.style_scheme())
+        .and_then(|scheme| scheme.style("text"))
+        .and_then(|style| style.foreground())
+        .and_then(|color| gdk::RGBA::parse(color.as_str()).ok())
+        .unwrap_or(if dark {
+            gdk::RGBA::WHITE
+        } else {
+            gdk::RGBA::new(0.0, 0.0, 0.0, 0.8)
+        });
+    if let Some(tag) = table.lookup(CONTEXT) {
+        tag.set_foreground_rgba(Some(&fade(text, true)));
     }
 }
 
