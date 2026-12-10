@@ -95,6 +95,9 @@ mod imp {
         pub(super) banner: adw::Banner,
         /// Whether the banner says that the file was removed.
         pub(super) removed: Cell<bool>,
+        /// Whether the text was as on disk when the banner first said the
+        /// file had changed, so that nothing would be lost in reloading it.
+        pub(super) clean: Cell<bool>,
         /// Hides the cursor's position a moment after it last moved.
         position_timer: crate::ui::Timer,
     }
@@ -779,6 +782,9 @@ impl Editor {
             Err(err) if err.matches(gio::IOErrorEnum::NotFound) => true,
             Err(_) => return,
         };
+        if !imp.banner.is_revealed() {
+            imp.clean.set(!imp.buffer.is_modified());
+        }
         // The text no longer matches the file's, nor is the file's known.
         imp.on_disk.take();
         imp.buffer.set_modified(true);
@@ -792,6 +798,21 @@ impl Editor {
             .set_title(&format!("“{}” {what}", display_name(&self.file())));
         imp.banner.set_button_label(Some(button));
         imp.banner.set_revealed(true);
+    }
+
+    /// Reads the file anew, as git has changed it, unless that would lose
+    /// edits not saved, or the file is gone.
+    pub fn reload_if_clean(&self) {
+        let imp = self.imp();
+        let clean = if imp.banner.is_revealed() {
+            imp.clean.get() && !imp.removed.get()
+        } else {
+            !imp.buffer.is_modified()
+        };
+        if clean && self.file().query_exists(gio::Cancellable::NONE) {
+            let editor = self.clone();
+            glib::spawn_future_local(async move { editor.reload().await });
+        }
     }
 
     /// Reads the file anew in place of the buffer's text, as one action to
@@ -818,6 +839,10 @@ impl Editor {
         self.keep_on_disk();
         buffer.set_modified(false);
         imp.banner.set_revealed(false);
+        // As the file is as saved, its server checks it as it would then.
+        if let Some(document) = self.document() {
+            document.saved();
+        }
     }
 
     /// Has the file's server format it, if it answers in time and the text

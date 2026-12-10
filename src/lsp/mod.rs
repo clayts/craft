@@ -16,6 +16,7 @@ mod status;
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::LazyLock;
 
@@ -23,7 +24,10 @@ use futures_util::FutureExt;
 use futures_util::future::{LocalBoxFuture, Shared};
 use gtk::prelude::*;
 use gtk::{gio, glib};
-use lsp_types::{Diagnostic, DiagnosticSeverity, Uri};
+use lsp_types::notification::DidChangeWatchedFiles;
+use lsp_types::{
+    Diagnostic, DiagnosticSeverity, DidChangeWatchedFilesParams, FileChangeType, FileEvent, Uri,
+};
 
 pub use actions::{Action, Origin, apply_edits, replace_all};
 use client::Client;
@@ -496,6 +500,40 @@ impl Servers {
         .shared();
         self.environment.replace(Some(environment.clone()));
         environment
+    }
+
+    /// Tells every server running that the files at `paths` have changed
+    /// on disk, or gone, as git can change them, then has each check anew
+    /// what it checks as files are saved, such as by running `cargo check`,
+    /// as for one of its files that the editor holds as it is on disk.
+    pub fn files_changed(&self, paths: &[PathBuf]) {
+        let changes: Vec<FileEvent> = (paths.iter())
+            .map(|path| FileEvent {
+                uri: uri(&gio::File::for_path(path)),
+                typ: if path.exists() {
+                    FileChangeType::CHANGED
+                } else {
+                    FileChangeType::DELETED
+                },
+            })
+            .collect();
+        for client in self.clients.borrow().values() {
+            // Not before it has started, nor once it has stopped.
+            if client.is_stopped() || client.capabilities().is_none() {
+                continue;
+            }
+            if !changes.is_empty() {
+                client.notify::<DidChangeWatchedFiles>(DidChangeWatchedFilesParams {
+                    changes: changes.clone(),
+                });
+            }
+            let saved = (client.documents().into_iter()).find(|document| {
+                (document.editor()).is_some_and(|editor| !editor.buffer().is_modified())
+            });
+            if let Some(document) = saved {
+                document.saved();
+            }
+        }
     }
 
     /// Shuts every server down, keeping the application running until they
