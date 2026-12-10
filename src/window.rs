@@ -597,7 +597,9 @@ impl Window {
                 let Some(win) = win.upgrade() else { return };
                 match result {
                     Ok(files) => {
-                        win.open_files((files.iter::<gio::File>()).filter_map(Result::ok).collect());
+                        win.open_files(
+                            (files.iter::<gio::File>()).filter_map(Result::ok).collect(),
+                        );
                     }
                     Err(err) if !err.matches(gtk::DialogError::Dismissed) => {
                         win.toast(&format!("Could not open file: {}", err.message()));
