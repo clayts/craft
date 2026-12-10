@@ -179,13 +179,6 @@ pub async fn confirm(
     dialog.choose_future(Some(widget)).await == "confirm"
 }
 
-/// The icons of what stages changes, unstages them, discards them, and goes
-/// to them.
-pub const STAGE_ICON: &str = "craft-stage-symbolic";
-pub const UNSTAGE_ICON: &str = "craft-unstage-symbolic";
-pub const DISCARD_ICON: &str = "craft-discard-symbolic";
-pub const GO_TO_ICON: &str = "craft-go-to-symbolic";
-
 /// The style of a button made with [`click_twice`], clicked once: a
 /// destructive button's.
 const ARMED: &str = "destructive-action";
@@ -209,12 +202,6 @@ pub fn click_twice(button: &gtk::Button, act: impl Fn(&gtk::Button) + 'static) {
         }
     });
     button.add_controller(motion);
-}
-
-/// Turns `button`, made with [`click_twice`], back from red, as what it
-/// would act on changes.
-pub fn disarm(button: &gtk::Button) {
-    button.remove_css_class(ARMED);
 }
 
 /// Shows all of `text`, a failure of `what`, such as a server, in a dialog

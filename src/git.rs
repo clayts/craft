@@ -468,6 +468,141 @@ pub async fn work_tree(dir: &Path) -> Result<Option<(PathBuf, PathBuf)>, String>
     Ok(lines.next().zip(lines.next()))
 }
 
+/// How many characters a file's changes add, and remove, but for line
+/// breaks.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Count {
+    pub added: usize,
+    pub removed: usize,
+}
+
+/// How many characters the changes to each file add and remove, by its path
+/// from the top of the work tree at `top`: those staged, if `staged`, or
+/// else those in the work tree, as git compares them character by
+/// character. A binary file has none.
+pub async fn counts(top: &Path, staged: bool) -> Result<HashMap<PathBuf, Count>, String> {
+    let mut args = vec![
+        "-c",
+        "core.quotePath=false",
+        "diff",
+        "--no-color",
+        "--no-ext-diff",
+        "--src-prefix=a/",
+        "--dst-prefix=b/",
+        "--word-diff=porcelain",
+        "--word-diff-regex=.",
+    ];
+    if staged {
+        args.push("--cached");
+    }
+    run(top, args).await.map(|out| parse_counts(&out))
+}
+
+/// The counts of characters that `git diff --word-diff=porcelain` gives in
+/// `out`, by file.
+fn parse_counts(out: &[u8]) -> HashMap<PathBuf, Count> {
+    let mut counts = HashMap::new();
+    // The file of the diff at hand, its count, and whether its hunks have
+    // begun, or it is binary.
+    let mut path: Option<PathBuf> = None;
+    let mut count = Count::default();
+    let (mut hunks, mut binary) = (false, false);
+    let mut finish = |path: Option<PathBuf>, count: Count, binary: bool| {
+        if let Some(path) = path.filter(|_| !binary) {
+            counts.insert(path, count);
+        }
+    };
+    for line in out.split(|&byte| byte == b'\n') {
+        if line.starts_with(b"diff ") {
+            finish(path.take(), count, binary);
+            (count, hunks, binary) = (Count::default(), false, false);
+        } else if hunks {
+            let chars = || String::from_utf8_lossy(&line[1..]).chars().count();
+            match line.first() {
+                Some(b'+') => count.added += chars(),
+                Some(b'-') => count.removed += chars(),
+                _ => {}
+            }
+        } else if line.starts_with(b"@@") {
+            hunks = true;
+        } else if line.starts_with(b"Binary files ") || line == b"GIT binary patch" {
+            binary = true;
+        } else if let Some(name) = (line.strip_prefix(b"+++ ")).or(line.strip_prefix(b"--- ")) {
+            // The file the diff is to, or for one deleted, from.
+            let name = unquote(name);
+            if let Some(name) = (name.strip_prefix(b"a/")).or(name.strip_prefix(b"b/")) {
+                path = Some(PathBuf::from(OsStr::from_bytes(name)));
+            }
+        } else if let Some(name) =
+            (line.strip_prefix(b"rename to ")).or(line.strip_prefix(b"copy to "))
+        {
+            path = Some(PathBuf::from(OsStr::from_bytes(&unquote(name))));
+        }
+    }
+    finish(path, count, binary);
+    counts
+}
+
+/// The path that git gives as `text`, in quotes, with escapes as C has
+/// them, if it holds what needs them.
+fn unquote(text: &[u8]) -> Vec<u8> {
+    let Some(inner) = (text.strip_prefix(b"\"")).and_then(|text| text.strip_suffix(b"\"")) else {
+        return text.to_vec();
+    };
+    let mut bytes = Vec::new();
+    let mut rest = inner.iter().copied().peekable();
+    while let Some(byte) = rest.next() {
+        if byte != b'\\' {
+            bytes.push(byte);
+            continue;
+        }
+        match rest.next() {
+            Some(b'n') => bytes.push(b'\n'),
+            Some(b't') => bytes.push(b'\t'),
+            Some(b'r') => bytes.push(b'\r'),
+            Some(digit @ b'0'..=b'7') => {
+                let mut value = u32::from(digit - b'0');
+                for _ in 0..2 {
+                    if let Some(digit) = rest.next_if(u8::is_ascii_digit) {
+                        value = value * 8 + u32::from(digit - b'0');
+                    }
+                }
+                bytes.push(u8::try_from(value).unwrap_or(b'?'));
+            }
+            Some(other) => bytes.push(other),
+            None => {}
+        }
+    }
+    bytes
+}
+
+/// How many characters the untracked file at `path`, from the top of the
+/// work tree at `top`, adds, all of them, but for line breaks, unless it is
+/// binary, or too big to read for this.
+pub async fn untracked_count(top: &Path, path: &Path) -> Option<Count> {
+    /// The most read of a file to count it.
+    const MOST: u64 = 1 << 20;
+    let file = gio::File::for_path(top.join(path));
+    let info = (file.query_info_future(
+        gio::FILE_ATTRIBUTE_STANDARD_SIZE,
+        gio::FileQueryInfoFlags::NONE,
+        glib::Priority::DEFAULT,
+    ))
+    .await
+    .ok()?;
+    if u64::try_from(info.size()).unwrap_or(u64::MAX) > MOST {
+        return None;
+    }
+    let (bytes, _) = file.load_contents_future().await.ok()?;
+    let text = std::str::from_utf8(&bytes)
+        .ok()
+        .filter(|text| !text.contains('\0'))?;
+    Some(Count {
+        added: text.chars().filter(|&char| char != '\n').count(),
+        removed: 0,
+    })
+}
+
 /// A work tree's state: its branch, and what has changed.
 #[derive(Debug, Default, PartialEq)]
 pub struct Status {
@@ -779,8 +914,8 @@ mod tests {
     use gtk::glib;
 
     use super::{
-        Branch, Change, Status, check_ignore, delete_branch, failure, files, merge_message,
-        parse_branches, parse_status, status,
+        Branch, Change, Count, Status, check_ignore, counts, delete_branch, failure, files,
+        merge_message, parse_branches, parse_status, status, unquote, untracked_count,
     };
 
     /// What git says it ignores of `paths`, all in `folder`.
@@ -792,6 +927,74 @@ mod tests {
         let mut ignored: Vec<PathBuf> = ignored.into_iter().collect();
         ignored.sort();
         ignored
+    }
+
+    #[test]
+    fn changes_are_counted_by_character() {
+        let root = std::env::temp_dir().join(format!("craft-counts-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let git = |args: &[&str]| {
+            let out = Command::new("git")
+                .args(args)
+                .current_dir(&root)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&["config", "user.name", "Craft"]);
+        git(&["config", "user.email", "craft@example.com"]);
+        fs::write(root.join("a"), "hello world\nsecond line\nthird\n").unwrap();
+        fs::write(root.join("gone"), "bye\n").unwrap();
+        fs::write(root.join("bin"), [0u8, 1, 2]).unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-q", "-m", "first"]);
+        // Staged: "there " added; then, not staged, a line taken out.
+        fs::write(root.join("a"), "hello there world\nsecond line\nthird\n").unwrap();
+        git(&["add", "a"]);
+        fs::write(root.join("a"), "hello there world\nthird\n").unwrap();
+        fs::remove_file(root.join("gone")).unwrap();
+        fs::write(root.join("bin"), [3u8, 0, 4]).unwrap();
+        fs::write(root.join("new file"), "héllo\n").unwrap();
+        let context = glib::MainContext::new();
+        let (staged, unstaged, untracked) = context
+            .with_thread_default(|| {
+                context.block_on(async {
+                    (
+                        counts(&root, true).await.unwrap(),
+                        counts(&root, false).await.unwrap(),
+                        untracked_count(&root, Path::new("new file")).await,
+                    )
+                })
+            })
+            .unwrap();
+        fs::remove_dir_all(&root).unwrap();
+        let count = |added, removed| Some(Count { added, removed });
+        assert_eq!(staged.get(Path::new("a")).copied(), count(6, 0));
+        assert_eq!(staged.len(), 1);
+        assert_eq!(unstaged.get(Path::new("a")).copied(), count(0, 11));
+        assert_eq!(unstaged.get(Path::new("gone")).copied(), count(0, 3));
+        assert_eq!(unstaged.get(Path::new("bin")).copied(), None);
+        assert_eq!(
+            untracked,
+            Some(Count {
+                added: 5,
+                removed: 0
+            })
+        );
+    }
+
+    #[test]
+    fn quoted_paths_are_unquoted() {
+        assert_eq!(unquote(b"plain name"), b"plain name");
+        assert_eq!(
+            unquote(b"\"a\\tb\\\"c\\303\\251\""),
+            "a\tb\"c\u{e9}".as_bytes()
+        );
     }
 
     #[test]

@@ -51,14 +51,16 @@ const GAP: f32 = 12.0;
 
 impl View {
     /// Draws, in buffer coordinates, a faint rule from the end of each
-    /// header showing, tagged `hunk`, across to the right, through its
+    /// header showing, tagged `hunk` or `hunk-unstaged`, across to the right, through its
     /// middle.
     #[expect(clippy::cast_precision_loss, reason = "pixels fit")]
     fn draw_rules(&self, snapshot: &gtk::Snapshot) {
         let buffer = self.buffer();
-        let Some(tag) = buffer.tag_table().lookup("hunk") else {
-            return;
-        };
+        let table = buffer.tag_table();
+        let tags: Vec<gtk::TextTag> = ["hunk", "hunk-unstaged"]
+            .into_iter()
+            .filter_map(|name| table.lookup(name))
+            .collect();
         let visible = self.visible_rect();
         let bottom = visible.y() + visible.height();
         let right = (visible.x() + visible.width()) as f32 - GAP;
@@ -70,7 +72,7 @@ impl View {
             if top > bottom {
                 break;
             }
-            if line.has_tag(&tag) {
+            if tags.iter().any(|tag| line.has_tag(tag)) {
                 let mut end = line;
                 end.forward_to_line_end();
                 let at = self.iter_location(&end);

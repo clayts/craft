@@ -219,17 +219,3 @@ headerbar.toggles > windowhandle > box {
   color: alpha(@view_fg_color, 0.55);
   background-color: alpha(@view_bg_color, 0.8);
 }
-
-/* The buttons beside each changed file, to stage or unstage it, discard
-   its changes and go to it: smaller than buttons usually are, to fit its
-   row. The diff tab's, which it draws, take their colour as one to discard
-   is clicked once from here: a destructive button's. */
-.change-buttons > button {
-  min-width: 20px;
-  min-height: 20px;
-  padding: 2px;
-}
-
-.diff-discard {
-  color: @destructive_color;
-}

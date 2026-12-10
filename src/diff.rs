@@ -1,9 +1,9 @@
 //! A tab showing how a file has changed, as git says: from HEAD to the
 //! work tree, in hunks, the lines added and removed each on a colour of
-//! its own, with a gutter of boxes to tick, to stage a hunk, or a line, or
-//! untick, to unstage it, and buttons to discard it.
+//! its own, faded while they are not staged. Its menu stages, unstages or
+//! discards the changes of the hunk clicked, or of the lines selected, or
+//! goes to them in their file.
 
-mod gutter;
 mod model;
 mod view;
 
@@ -12,11 +12,10 @@ use std::path::{Path, PathBuf};
 use adw::prelude::*;
 use adw::subclass::prelude::*;
 use gtk::{gdk, gio, glib};
-use sourceview::prelude::*;
 
-use self::gutter::{Control, Kind};
 use self::model::{Action, Check, Content, Row, Shown, Writes};
 use crate::git;
+use crate::ui::pop_up;
 use crate::window::Window;
 
 /// Which work tree a diff is in, and where its file was before.
@@ -28,6 +27,16 @@ pub struct Target {
     pub from: Option<PathBuf>,
 }
 
+/// What the menu acts on: the changes of the hunk clicked, or of the lines
+/// selected, by their place in the model's lines, and the line of the work
+/// tree's version to go to, counted from 0, as of the text shown.
+#[derive(Clone, Debug, Default)]
+struct Pick {
+    text: String,
+    changes: Vec<usize>,
+    line: usize,
+}
+
 mod imp {
     use std::cell::{Cell, RefCell};
     use std::marker::PhantomData;
@@ -36,10 +45,9 @@ mod imp {
     use adw::subclass::prelude::*;
     use gtk::{gio, glib};
 
-    use super::Target;
-    use super::gutter::Control;
     use super::model::Shown;
     use super::view::View;
+    use super::{Pick, Target};
     use crate::ui::{Latest, display_name};
 
     #[derive(Default, glib::Properties)]
@@ -60,13 +68,8 @@ mod imp {
         pub(super) loading: Latest,
         /// What it shows, and the changes, if they can be staged by line.
         pub(super) shown: RefCell<Option<Shown>>,
-        /// The line the pointer is over, and where it is across the view.
-        pub(super) pointer: Cell<Option<(i32, f32)>>,
-        /// The gutter's boxes and buttons.
-        pub(super) controls: RefCell<Vec<Control>>,
-        /// The line whose button to discard was clicked, turning it red, to
-        /// discard its changes if clicked again.
-        pub(super) armed: Cell<Option<i32>>,
+        /// What the menu last shown acts on.
+        pub(super) pick: RefCell<Option<Pick>>,
         /// Whether git is writing changes, which others then wait for.
         pub(super) writing: Cell<bool>,
     }
@@ -118,6 +121,8 @@ glib::wrapper! {
 
 /// The colours of the lines added and removed, and of hunks' headers: of
 /// their text, in the light style and the dark, and behind them, if any.
+/// Each has a tag of its own, and one, named with `-unstaged` after, for
+/// lines not staged, faded.
 const COLORS: [(&str, &str, &str, Option<&str>); 3] = [
     (
         "added",
@@ -133,6 +138,26 @@ const COLORS: [(&str, &str, &str, Option<&str>); 3] = [
     ),
     ("hunk", "#77767b", "#9a9996", None),
 ];
+
+/// How opaque what is not staged is, as a dimmed label is in Adwaita.
+const FADED: f32 = 0.55;
+
+/// The name of the tag for lines of `name`, faded if `faded`.
+fn tag_name(name: &str, faded: bool) -> String {
+    if faded {
+        format!("{name}-unstaged")
+    } else {
+        name.to_owned()
+    }
+}
+
+/// `color`, faded if `faded`.
+fn fade(mut color: gdk::RGBA, faded: bool) -> gdk::RGBA {
+    if faded {
+        color.set_alpha(color.alpha() * FADED);
+    }
+    color
+}
 
 impl Diff {
     /// A tab showing the changes to `file` in `target`'s work tree.
@@ -164,16 +189,18 @@ impl Diff {
             .sync_create()
             .build();
         for (name, _, _, background) in COLORS {
-            let tag = gtk::TextTag::new(Some(name));
-            if let Some(background) = background {
-                let background = gdk::RGBA::parse(background).expect("the colours parse");
-                tag.set_paragraph_background_rgba(Some(&background));
+            for faded in [false, true] {
+                let tag = gtk::TextTag::new(Some(&tag_name(name, faded)));
+                if let Some(background) = background {
+                    let background = gdk::RGBA::parse(background).expect("the colours parse");
+                    tag.set_paragraph_background_rgba(Some(&fade(background, faded)));
+                }
+                if name == "hunk" {
+                    // Apart from the hunk before.
+                    tag.set_pixels_above_lines(6);
+                }
+                buffer.tag_table().add(&tag);
             }
-            if name == "hunk" {
-                // Apart from the hunk before.
-                tag.set_pixels_above_lines(6);
-            }
-            buffer.tag_table().add(&tag);
         }
         let style = adw::StyleManager::default();
         style.connect_dark_notify(glib::clone!(
@@ -189,30 +216,25 @@ impl Diff {
         view.set_editable(false);
         view.set_top_margin(6);
         view.set_bottom_margin(6);
-        // Clear of the gutter's buttons.
         view.set_left_margin(8);
         view.set_right_margin(6);
-        let gutter = ViewExt::gutter(view, gtk::TextWindowType::Left);
-        for (position, kind) in (0..).zip(Kind::ALL) {
-            let control = Control::new(self, kind);
-            gutter.insert(&control, position);
-            imp.controls.borrow_mut().push(control);
-        }
-        // The pointer's line, for its controls to show.
-        let motion = gtk::EventControllerMotion::new();
-        let point = glib::clone!(
+        // Its own menu, in place of a text view's, by the pointer, and
+        // none from the keyboard.
+        let click = gtk::GestureClick::builder()
+            .button(gdk::BUTTON_SECONDARY)
+            .propagation_phase(gtk::PropagationPhase::Capture)
+            .build();
+        click.connect_pressed(glib::clone!(
             #[weak(rename_to = diff)]
             self,
-            move |_: &gtk::EventControllerMotion, x: f64, y: f64| diff.point(Some((x, y)))
-        );
-        motion.connect_enter(point.clone());
-        motion.connect_motion(point);
-        motion.connect_leave(glib::clone!(
-            #[weak(rename_to = diff)]
-            self,
-            move |_| diff.point(None)
+            move |click, _, x, y| {
+                click.set_state(gtk::EventSequenceState::Claimed);
+                diff.pop_menu(x, y);
+            }
         ));
-        view.add_controller(motion);
+        view.add_controller(click);
+        view.action_set_enabled("menu.popup", false);
+        self.add_actions();
 
         imp.none.set_title("No Changes");
         imp.none.set_icon_name(Some("object-select-symbolic"));
@@ -225,6 +247,36 @@ impl Diff {
         self.add_css_class("view");
         // Shown anew as it shows, as it is not while hidden.
         self.connect_map(Self::reload);
+    }
+
+    /// Adds the menu's actions, under `diff`, which act on what it was
+    /// shown for.
+    fn add_actions(&self) {
+        let actions = gio::SimpleActionGroup::new();
+        let all: [(&str, Option<Action>); 4] = [
+            ("stage", Some(Action::Stage)),
+            ("unstage", Some(Action::Unstage)),
+            ("discard", Some(Action::Discard)),
+            ("view", None),
+        ];
+        for (name, action) in all {
+            let simple = gio::SimpleAction::new(name, None);
+            simple.connect_activate(glib::clone!(
+                #[weak(rename_to = diff)]
+                self,
+                move |_, _| {
+                    let Some(pick) = diff.imp().pick.take() else {
+                        return;
+                    };
+                    match action {
+                        Some(action) => diff.act(pick, action),
+                        None => diff.go_to(pick.line),
+                    }
+                }
+            ));
+            actions.add_action(&simple);
+        }
+        self.insert_action_group("diff", Some(&actions));
     }
 
     /// The file's path from the top of its work tree, and the tree's top.
@@ -280,19 +332,21 @@ impl Diff {
         let buffer = &imp.buffer;
         if buffer.text(&buffer.start_iter(), &buffer.end_iter(), true) != shown.text {
             buffer.set_text(&shown.text);
-            imp.armed.take();
         }
         buffer.remove_all_tags(&buffer.start_iter(), &buffer.end_iter());
         for (line, row) in (0..).zip(&shown.rows) {
             let tag = match (*row, &shown.model) {
-                (Row::Header(_), _) => Some("hunk"),
+                (Row::Header(_), Some(model)) => {
+                    Some(tag_name("hunk", model.check(*row) == Some(Check::Off)))
+                }
+                (Row::Header(_), None) => Some(tag_name("hunk", false)),
                 (Row::Line(at), Some(model)) => {
                     let line = &model.lines[at];
-                    line.changed()
-                        .then_some(if line.head { "removed" } else { "added" })
+                    let name = if line.head { "removed" } else { "added" };
+                    line.changed().then(|| tag_name(name, !line.staged()))
                 }
                 (Row::Line(_), None) => None,
-                (Row::Other(tag), _) => tag,
+                (Row::Other(tag), _) => tag.map(|tag| tag_name(tag, false)),
             };
             let (Some(tag), Some(start), Some(mut end)) =
                 (tag, buffer.iter_at_line(line), buffer.iter_at_line(line))
@@ -300,11 +354,7 @@ impl Diff {
                 continue;
             };
             end.forward_line();
-            buffer.apply_tag_by_name(tag, &start, &end);
-        }
-        for control in imp.controls.borrow().iter() {
-            control.set_visible(shown.model.is_some());
-            control.queue_draw();
+            buffer.apply_tag_by_name(&tag, &start, &end);
         }
         imp.shown.replace(Some(shown));
         imp.stack.set_visible_child_name("diff");
@@ -314,97 +364,129 @@ impl Diff {
         }
     }
 
-    /// Notes where the pointer is over the view, if it is, redrawing the
-    /// gutter as its line, or where it is across, changes, and turning a
-    /// button to discard back from red as the pointer leaves it.
+    /// Shows the menu at `x` and `y` over the view, for the lines selected,
+    /// if any are, or else the hunk there: to stage their changes, if any
+    /// are not, to unstage them, if any are, to discard them, and to go to
+    /// them in the file.
     #[expect(clippy::cast_possible_truncation, reason = "pixels fit")]
-    fn point(&self, at: Option<(f64, f64)>) {
+    fn pop_menu(&self, x: f64, y: f64) {
         let imp = self.imp();
         let view = &imp.view;
-        let pointer = at.map(|(x, y)| {
-            let (_, y) = view.window_to_buffer_coords(gtk::TextWindowType::Widget, 0, y as i32);
-            (view.line_at_y(y).0.line(), x as f32)
-        });
-        if imp.pointer.replace(pointer) == pointer {
+        let (_, at) = view.window_to_buffer_coords(gtk::TextWindowType::Widget, 0, y as i32);
+        let clicked = view.line_at_y(at).0.line();
+        let Some(pick) = self.pick(clicked) else {
             return;
-        }
-        let controls = imp.controls.borrow();
-        if let Some(line) = imp.armed.get()
-            && !(controls.iter()).any(|control| {
-                control.kind() == Kind::Discard && self.is_pointer_over(control, line)
-            })
-        {
-            imp.armed.take();
-        }
-        for control in controls.iter() {
-            control.queue_draw();
-        }
-    }
-
-    /// Whether the button to discard by `line` has been clicked once.
-    fn is_armed(&self, line: i32) -> bool {
-        self.imp().armed.get() == Some(line)
-    }
-
-    /// Whether the pointer is over `widget`, of the gutter, by `line`.
-    fn is_pointer_over(&self, widget: &impl IsA<gtk::Widget>, line: i32) -> bool {
-        let Some((_, x)) = self.imp().pointer.get().filter(|&(at, _)| at == line) else {
-            return false;
         };
-        let view = &self.imp().view;
-        (widget.compute_bounds(view))
-            .is_some_and(|bounds| x >= bounds.x() && x < bounds.x() + bounds.width())
+        let (staged, unstaged) = {
+            let shown = imp.shown.borrow();
+            let model = shown.as_ref().and_then(|shown| shown.model.as_ref());
+            let staged = |staged: bool| {
+                model.is_some_and(|model| {
+                    (pick.changes.iter()).any(|&at| model.lines[at].staged() == staged)
+                })
+            };
+            (staged(true), staged(false))
+        };
+        let menu = gio::Menu::new();
+        let changes = gio::Menu::new();
+        if unstaged {
+            changes.append(Some("_Stage"), Some("diff.stage"));
+        }
+        if staged {
+            changes.append(Some("_Unstage"), Some("diff.unstage"));
+        }
+        if staged || unstaged {
+            changes.append(Some("_Discard Changes"), Some("diff.discard"));
+        }
+        menu.append_section(None, &changes);
+        menu.append(Some("_View in File"), Some("diff.view"));
+        imp.pick.replace(Some(pick));
+        let point = view
+            .compute_point(self, &gtk::graphene::Point::new(x as f32, y as f32))
+            .unwrap_or_else(|| gtk::graphene::Point::new(x as f32, y as f32));
+        let popover = gtk::PopoverMenu::builder()
+            .menu_model(&menu)
+            .has_arrow(false)
+            .halign(gtk::Align::Start)
+            .pointing_to(&gdk::Rectangle::new(
+                point.x() as i32,
+                point.y() as i32,
+                1,
+                1,
+            ))
+            .build();
+        pop_up(&popover, self);
     }
 
-    /// Whether the buttons show by `line`, as whether its changes are staged:
-    /// by a hunk's header, and by a changed line the pointer is over.
-    fn controls(&self, line: i32) -> Option<Check> {
+    /// What the menu acts on, shown by `clicked`, a line of the view: the
+    /// lines selected, if any are, or else the hunk that `clicked` is in.
+    fn pick(&self, clicked: i32) -> Option<Pick> {
         let imp = self.imp();
         let shown = imp.shown.borrow();
         let shown = shown.as_ref()?;
-        let row = *shown.rows.get(usize::try_from(line).ok()?)?;
-        let pointed = imp.pointer.get().is_some_and(|(at, _)| at == line);
-        match row {
-            Row::Header(_) => {}
-            Row::Line(_) if pointed => {}
-            _ => return None,
-        }
-        shown.model.as_ref()?.check(row)
+        let last = shown.rows.len().checked_sub(1)?;
+        let row = |line: i32| usize::try_from(line).unwrap_or_default().min(last);
+        let header = |row: &Row| matches!(row, Row::Header(_) | Row::Other(Some("hunk")));
+        let lines = if let Some((start, end)) = imp.buffer.selection_bounds() {
+            // Not the line the selection ends at the start of.
+            let to = if end.starts_line() && end.line() > start.line() {
+                end.line() - 1
+            } else {
+                end.line()
+            };
+            row(start.line())..row(to) + 1
+        } else {
+            let clicked = row(clicked);
+            let start = (shown.rows[..=clicked].iter())
+                .rposition(header)
+                .unwrap_or_default();
+            let end = (shown.rows[start + 1..].iter())
+                .position(header)
+                .map_or(shown.rows.len(), |at| start + 1 + at);
+            start..end
+        };
+        let rows = &shown.rows[lines.clone()];
+        let line = match &shown.model {
+            Some(model) => {
+                let changes: Vec<usize> = (rows.iter())
+                    .filter_map(|row| match row {
+                        Row::Line(at) if model.lines[*at].changed() => Some(*at),
+                        _ => None,
+                    })
+                    .collect();
+                // The first change, or else the first line.
+                let first = (changes.first().map(|&at| Row::Line(at)))
+                    .into_iter()
+                    .chain(rows.iter().copied())
+                    .find_map(|row| model.worktree_line(row));
+                return Some(Pick {
+                    text: shown.text.clone(),
+                    changes,
+                    line: first.unwrap_or_default(),
+                });
+            }
+            // The line its hunk's header says it starts at.
+            None => (shown.rows[..=lines.start].iter())
+                .rposition(header)
+                .and_then(|at| shown.text.lines().nth(at))
+                .and_then(|header| header.trim().parse::<usize>().ok())
+                .map_or(0, |line| line.saturating_sub(1)),
+        };
+        Some(Pick {
+            text: shown.text.clone(),
+            changes: Vec::new(),
+            line,
+        })
     }
 
-    /// Does what the button of `kind` by `line` does: stages its changes,
-    /// unless all are staged, when it unstages them, discards them, once
-    /// clicked a second time, or goes to the line in its file.
-    fn activate(&self, line: i32, kind: Kind) {
-        let Some(check) = self.controls(line) else {
+    /// Does `action` with the changes `pick` is of, unless the tab shows
+    /// others now.
+    fn act(&self, pick: Pick, action: Action) {
+        let same =
+            (self.imp().shown.borrow().as_ref()).is_some_and(|shown| shown.text == pick.text);
+        if !same || pick.changes.is_empty() {
             return;
-        };
-        let action = match kind {
-            Kind::GoTo => return self.go_to(line),
-            Kind::Stage if check == Check::On => Action::Unstage,
-            Kind::Stage => Action::Stage,
-            Kind::Discard if self.imp().armed.take() == Some(line) => Action::Discard,
-            Kind::Discard => {
-                self.imp().armed.set(Some(line));
-                for control in self.imp().controls.borrow().iter() {
-                    control.queue_draw();
-                }
-                return;
-            }
-        };
-        let changes = {
-            let shown = self.imp().shown.borrow();
-            let Some(Shown {
-                rows,
-                model: Some(model),
-                ..
-            }) = shown.as_ref()
-            else {
-                return;
-            };
-            let row = rows[usize::try_from(line).unwrap_or_default()];
-            model.changes(row)
-        };
+        }
         let diff = self.clone();
         glib::spawn_future_local(async move {
             let Some(window) = diff.root().and_downcast::<Window>() else {
@@ -413,7 +495,7 @@ impl Diff {
             if diff.imp().writing.replace(true) {
                 return;
             }
-            let result = diff.write(&changes, action).await;
+            let result = diff.write(&pick.changes, action).await;
             diff.imp().writing.set(false);
             if let Err(err) = result {
                 let what = match action {
@@ -427,26 +509,9 @@ impl Diff {
         });
     }
 
-    /// Shows the file in a tab, with the cursor at the line of the work
-    /// tree's version that `line` is, or would be before if it were not
-    /// removed, or a hunk's header's first.
-    fn go_to(&self, line: i32) {
-        let at = {
-            let shown = self.imp().shown.borrow();
-            let Some(Shown {
-                rows,
-                model: Some(model),
-                ..
-            }) = shown.as_ref()
-            else {
-                return;
-            };
-            let row = usize::try_from(line).ok().and_then(|line| rows.get(line));
-            let Some(at) = row.and_then(|row| model.worktree_line(*row)) else {
-                return;
-            };
-            at
-        };
+    /// Shows the file in a tab, with the cursor at `line` of it, counted
+    /// from 0.
+    fn go_to(&self, line: usize) {
         let Some(window) = self.root().and_downcast::<Window>() else {
             return;
         };
@@ -456,7 +521,7 @@ impl Diff {
                 return;
             };
             let buffer = editor.buffer();
-            let line = i32::try_from(at).unwrap_or(i32::MAX);
+            let line = i32::try_from(line).unwrap_or(i32::MAX);
             let iter = buffer
                 .iter_at_line(line)
                 .unwrap_or_else(|| buffer.end_iter());
@@ -512,13 +577,18 @@ async fn write(
 }
 
 /// Colours the text of `buffer`'s lines added and removed, and hunks'
-/// headers, for the `dark` style, or the light.
+/// headers, for the `dark` style, or the light, faded where not staged.
 fn color_tags(buffer: &sourceview::Buffer, dark: bool) {
     let table = buffer.tag_table();
     for (name, light, dark_color, _) in COLORS {
-        if let Some(tag) = table.lookup(name) {
-            let color = if dark { dark_color } else { light };
-            tag.set_foreground_rgba(gdk::RGBA::parse(color).ok().as_ref());
+        let color = if dark { dark_color } else { light };
+        let Ok(color) = gdk::RGBA::parse(color) else {
+            continue;
+        };
+        for faded in [false, true] {
+            if let Some(tag) = table.lookup(&tag_name(name, faded)) {
+                tag.set_foreground_rgba(Some(&fade(color, faded)));
+            }
         }
     }
 }

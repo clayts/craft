@@ -8,15 +8,9 @@ the license at:
 
 See git commit's for authors and contributors to individual icons.
 
-vcs-stash-symbolic.svg, a box to stash in, craft-stage-symbolic.svg,
-craft-unstage-symbolic.svg and craft-discard-symbolic.svg, a plus, a minus and a
-cross for staging, unstaging and discarding changes, and craft-fix-symbolic.svg,
-a spanner for fixes, are Craft's own, under the GNU GPL, version 3 or later, as
+vcs-stash-symbolic.svg, a box to stash in, and craft-fix-symbolic.svg, a
+spanner for fixes, are Craft's own, under the GNU GPL, version 3 or later, as
 Craft is.
-
-craft-go-to-symbolic.svg, an arrow out of a box, is libadwaita's
-adw-external-link-symbolic.svg, by Jakub Steiner, drawn smaller, under CC0 1.0:
-https://creativecommons.org/publicdomain/zero/1.0/
 
 The exception is text-x-nix-symbolic.svg, the NixOS logo (the Nix snowflake),
 designed by Simon Frankau and revised by Tim Cuthbertson, from

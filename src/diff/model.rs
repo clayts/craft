@@ -231,7 +231,7 @@ impl Model {
         Some(self.lines[..at].iter().filter(|line| line.worktree).count())
     }
 
-    /// The changes that `row`'s buttons are for: a hunk's, or a line's, if
+    /// The changes that `row` is of: a hunk's, or a line's, if
     /// it is a change.
     pub fn changes(&self, row: Row) -> Vec<usize> {
         let lines = match row {

@@ -1,9 +1,12 @@
 //! The sidebar's page for git: the branch checked out, to switch from,
-//! fetching, pulling and pushing, what has changed, to look at, stage,
-//! unstage, discard, clicked twice, or go to, and buttons to commit it,
-//! asking for a message, or discard it all.
+//! fetching, pulling and pushing, buttons to stage every change, or discard
+//! it all, clicked twice, what has changed, by path, with how many
+//! characters, faded while not staged, to look at, or from its menu to
+//! stage, unstage, discard or go to, and a button to commit what is staged,
+//! asking for a message.
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::ffi::OsString;
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -14,12 +17,9 @@ use adw::prelude::*;
 use gtk::{gio, glib, pango};
 
 use crate::diff::Target;
-use crate::git::{self, Branch, Change, Status};
+use crate::git::{self, Branch, Change, Count, Status};
 use crate::sidebar::listing::{self, list_item};
-use crate::ui::{
-    DISCARD_ICON, GO_TO_ICON, Latest, STAGE_ICON, Timer, UNSTAGE_ICON, click_twice, confirm,
-    disarm, display_name, menu_on_click,
-};
+use crate::ui::{Latest, Timer, click_twice, confirm, display_name, menu_on_click};
 use crate::window::Window;
 
 /// How long after git's own files change the page asks git again, so that a
@@ -42,8 +42,36 @@ enum Section {
 struct Row {
     section: Section,
     change: Change,
-    /// The file's name and folder, as markup.
-    heading: String,
+    /// The file's path, from the project's folder if it is in it, or else
+    /// from the top of the work tree.
+    name: String,
+    /// How many characters its changes in the list add and remove, if
+    /// known.
+    count: Option<Count>,
+}
+
+/// How many characters the changes to each file add and remove, by its path
+/// from the top of the work tree: those staged, and those not, untracked
+/// files' among them.
+#[derive(Default, PartialEq)]
+struct Counts {
+    staged: HashMap<PathBuf, Count>,
+    unstaged: HashMap<PathBuf, Count>,
+}
+
+impl Counts {
+    /// The counts of the work tree at `top`, whose changes are `status`'s.
+    /// Those git cannot give are left out.
+    async fn of(top: &Path, status: &Status) -> Self {
+        let staged = git::counts(top, true).await.unwrap_or_default();
+        let mut unstaged = git::counts(top, false).await.unwrap_or_default();
+        for change in (status.changes.iter()).filter(|change| change.unstaged == '?') {
+            if let Some(count) = git::untracked_count(top, &change.path).await {
+                unstaged.insert(change.path.clone(), count);
+            }
+        }
+        Self { staged, unstaged }
+    }
 }
 
 #[derive(Clone)]
@@ -63,16 +91,18 @@ struct Inner {
     /// The work tree's git directory, watched for git's changing it.
     monitor: RefCell<Option<(PathBuf, gio::FileMonitor)>>,
     status: RefCell<Status>,
+    counts: RefCell<Counts>,
     rows: gio::ListStore,
     /// The changes, or that there are none.
     changes: gtk::Stack,
     /// The message to commit with, as last written, kept until committed
     /// with.
     draft: RefCell<Draft>,
-    /// The buttons to commit and to discard every change, shown only while
-    /// something has changed.
+    /// The buttons to stage every change and to discard every change, and
+    /// the one to commit, each shown only while something has changed.
+    bulk: gtk::Box,
     foot: gtk::Box,
-    /// The button to commit every change, or those staged.
+    /// The button to commit what is staged.
     commit: gtk::Button,
     /// The branch checked out, on the button for switching.
     branch: gtk::Label,
@@ -126,12 +156,14 @@ impl Default for Git {
         let rows = gio::ListStore::new::<glib::BoxedAnyObject>();
         let changes = changes_page(&rows);
 
-        let (foot, commit, discard) = foot();
+        let (bulk, discard) = bulk();
+        let (foot, commit) = foot();
         changes.set_vexpand(true);
 
         let repository = gtk::Box::new(gtk::Orientation::Vertical, 0);
         repository.append(&controls);
         repository.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+        repository.append(&bulk);
         repository.append(&changes);
         repository.append(&foot);
 
@@ -148,9 +180,11 @@ impl Default for Git {
             top: RefCell::default(),
             monitor: RefCell::default(),
             status: RefCell::default(),
+            counts: RefCell::default(),
             rows,
             changes,
             draft: RefCell::default(),
+            bulk,
             foot,
             commit,
             branch,
@@ -239,7 +273,10 @@ impl Inner {
         self.refreshing.run(async move {
             let found = match git::work_tree(&root).await {
                 Ok(Some((top, dir))) => match git::status(&top, &dir).await {
-                    Ok(status) => Ok(Some((top, dir, status))),
+                    Ok(status) => {
+                        let counts = Counts::of(&top, &status).await;
+                        Ok(Some((top, dir, status, counts)))
+                    }
                     Err(err) => Err(err),
                 },
                 Ok(None) => Ok(None),
@@ -249,7 +286,9 @@ impl Inner {
                 return;
             };
             match found {
-                Ok(Some((top, dir, status))) => inner.show_status(&top, &dir, status),
+                Ok(Some((top, dir, status, counts))) => {
+                    inner.show_status(&top, &dir, status, counts);
+                }
                 Ok(None) => inner.show_none("The project is not in a git repository.", true),
                 Err(err) => inner.show_none(&err, false),
             }
@@ -269,9 +308,9 @@ impl Inner {
         }
     }
 
-    /// Shows the state, `status`, of the work tree at `top`, watching its git
-    /// directory, `dir`.
-    fn show_status(self: &Rc<Self>, top: &Path, dir: &Path, status: Status) {
+    /// Shows the state, `status`, of the work tree at `top`, with `counts` of
+    /// its changes, watching its git directory, `dir`.
+    fn show_status(self: &Rc<Self>, top: &Path, dir: &Path, status: Status, counts: Counts) {
         self.watch(dir);
         let moved = self.top.borrow().as_deref() != Some(top);
         self.top.replace(Some(top.to_owned()));
@@ -301,12 +340,14 @@ impl Inner {
         {
             self.draft.replace(Draft::of(suggested));
         }
-        if moved || *self.status.borrow() != status {
-            let rows = rows(&gio::File::for_path(top), &status);
+        if moved || *self.status.borrow() != status || *self.counts.borrow() != counts {
+            let root = self.root.borrow().clone().unwrap_or_else(|| top.to_owned());
+            let rows = rows(top, &root, &status, &counts);
             self.rows.splice(0, self.rows.n_items(), &rows);
             self.changes
                 .set_visible_child_name(if rows.is_empty() { "none" } else { "changes" });
             self.status.replace(status);
+            self.counts.replace(counts);
         }
         self.update_actions();
         if let Some(window) = self.window() {
@@ -351,18 +392,16 @@ impl Inner {
         let state = State::of(&self.status.borrow());
         let committed = self.status.borrow().commit.is_some();
         self.commit.set_label(state.commit_label());
-        self.foot.set_visible(
-            repository && (state.staged || state.unstaged || state.conflicted || state.merging),
-        );
+        let changed = repository && (state.staged || state.unstaged || state.conflicted);
+        self.bulk.set_visible(changed);
+        self.foot
+            .set_visible(changed || (repository && state.merging));
         for name in self.actions.list_actions() {
             let enabled = !busy
                 && match name.as_str() {
                     "init" => !repository,
-                    "commit" => {
-                        repository
-                            && !state.conflicted
-                            && (state.staged || state.unstaged || state.merging)
-                    }
+                    "commit" => repository && !state.conflicted && (state.staged || state.merging),
+                    "stage-all" => repository && state.unstaged,
                     "stash" => repository && (state.staged || state.unstaged),
                     "reset" => {
                         repository
@@ -522,16 +561,13 @@ impl Inner {
         self.run("Push", task, |inner| inner.toast("Pushed"));
     }
 
-    /// Asks for a message, then commits with it what is staged, or if
-    /// nothing is, every change, staging it first, unless a merge is under
-    /// way, which is committed with only what is staged, as `git commit`
-    /// would. The message is kept, as a draft, until committed with.
+    /// Asks for a message, then commits with it what is staged. The message
+    /// is kept, as a draft, until committed with.
     fn commit(self: &Rc<Self>) {
         let (Some(top), Some(window)) = (self.top.borrow().clone(), self.window()) else {
             return;
         };
         let state = State::of(&self.status.borrow());
-        let all = !state.staged && !state.merging;
         let draft = self.draft.borrow().clone();
         let inner = Rc::downgrade(self);
         glib::spawn_future_local(async move {
@@ -545,9 +581,6 @@ impl Inner {
                 return;
             }
             let task = async move {
-                if all {
-                    git::run(&top, ["add", "--all"]).await?;
-                }
                 git::run(&top, ["commit", "--quiet", "-m", &written])
                     .await
                     .map(drop)
@@ -619,6 +652,46 @@ impl Inner {
                 git::run(&top, restore).await?;
             }
             Ok(())
+        };
+        self.run("Discard", task, |_| {});
+    }
+
+    /// Stages every change but conflicts, which are to be resolved first.
+    fn stage_all(self: &Rc<Self>) {
+        let paths: Vec<OsString> = (self.status.borrow().changes.iter())
+            .filter(|change| !change.conflicted && change.unstaged != '.')
+            .map(|change| change.path.clone().into_os_string())
+            .collect();
+        if paths.is_empty() {
+            return;
+        }
+        let args = ["add".into(), "--all".into(), "--".into()]
+            .into_iter()
+            .chain(paths);
+        self.git("Stage", args.collect::<Vec<OsString>>(), |_| {});
+    }
+
+    /// Discards the changes to the file at `path` that are not staged,
+    /// keeping those that are: a file git does not track goes to the
+    /// trash.
+    fn discard_unstaged(self: &Rc<Self>, path: &str) {
+        let (Some(top), Some(change)) = (self.top.borrow().clone(), self.change(path)) else {
+            return;
+        };
+        let file = gio::File::for_path(top.join(path));
+        let path = path.to_owned();
+        let task = async move {
+            if change.unstaged == '?' {
+                return match file.trash_future(glib::Priority::DEFAULT).await {
+                    Err(err) if !err.matches(gio::IOErrorEnum::NotFound) => {
+                        Err(err.message().to_owned())
+                    }
+                    _ => Ok(()),
+                };
+            }
+            git::run(&top, ["restore", "--worktree", "--", &path])
+                .await
+                .map(drop)
         };
         self.run("Discard", task, |_| {});
     }
@@ -712,7 +785,7 @@ type ActivateWith = fn(&Rc<Inner>, &str);
 
 /// Adds the page's actions to `inner`'s group.
 fn add_actions(inner: &Rc<Inner>) {
-    let plain: [(&str, Activate); 10] = [
+    let plain: [(&str, Activate); 11] = [
         ("init", Inner::init),
         ("fetch", |inner| {
             inner.git("Fetch", ["fetch", "--all", "--prune", "--quiet"], |inner| {
@@ -724,6 +797,7 @@ fn add_actions(inner: &Rc<Inner>) {
         }),
         ("push", Inner::push),
         ("commit", Inner::commit),
+        ("stage-all", Inner::stage_all),
         ("stash", |inner| {
             let args = ["stash", "push", "--include-untracked", "--quiet"];
             inner.git("Stash", args, |inner| inner.toast("Changes stashed"));
@@ -746,11 +820,12 @@ fn add_actions(inner: &Rc<Inner>) {
         ));
         inner.actions.add_action(&action);
     }
-    let with_text: [(&str, ActivateWith); 9] = [
+    let with_text: [(&str, ActivateWith); 10] = [
         ("diff", |inner, path| inner.diff(path)),
         ("stage", |inner, path| inner.stage(path, false)),
         ("unstage", |inner, path| inner.stage(path, true)),
         ("discard", Inner::discard),
+        ("discard-unstaged", Inner::discard_unstaged),
         ("open", |inner, path| inner.open(path)),
         ("switch", |inner, branch| {
             inner.git("Switch Branch", ["switch", "--quiet", branch], |_| {});
@@ -862,14 +937,13 @@ fn changes_page(rows: &gio::ListStore) -> gtk::Stack {
     changes
 }
 
-/// The foot of the page: the buttons to commit, and to discard every
-/// change, clicked twice. Returns it and the buttons.
-fn foot() -> (gtk::Box, gtk::Button, gtk::Button) {
-    let commit = gtk::Button::builder()
-        .label("Commit _All")
+/// The buttons to stage every change, and to discard every change, clicked
+/// twice, side by side. Returns them, and the button to discard.
+fn bulk() -> (gtk::Box, gtk::Button) {
+    let stage = gtk::Button::builder()
+        .label("_Stage All")
         .use_underline(true)
-        .action_name("git.commit")
-        .css_classes(["suggested-action"])
+        .action_name("git.stage-all")
         .build();
     let discard = gtk::Button::builder()
         .label("_Discard All")
@@ -878,9 +952,31 @@ fn foot() -> (gtk::Box, gtk::Button, gtk::Button) {
     click_twice(&discard, |discard| {
         let _ = discard.activate_action("git.reset", None);
     });
+    let bulk = gtk::Box::builder()
+        .spacing(6)
+        .homogeneous(true)
+        .margin_top(6)
+        .margin_bottom(6)
+        .margin_start(6)
+        .margin_end(6)
+        .visible(false)
+        .build();
+    bulk.append(&stage);
+    bulk.append(&discard);
+    (bulk, discard)
+}
+
+/// The foot of the page: the button to commit what is staged. Returns it
+/// and the button.
+fn foot() -> (gtk::Box, gtk::Button) {
+    let commit = gtk::Button::builder()
+        .label("_Commit")
+        .use_underline(true)
+        .action_name("git.commit")
+        .css_classes(["suggested-action"])
+        .build();
     let foot = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
-        .spacing(6)
         .margin_top(6)
         .margin_bottom(6)
         .margin_start(6)
@@ -888,8 +984,7 @@ fn foot() -> (gtk::Box, gtk::Button, gtk::Button) {
         .visible(false)
         .build();
     foot.append(&commit);
-    foot.append(&discard);
-    (foot, commit, discard)
+    (foot, commit)
 }
 
 /// A message to commit with, as written: its subject, and its description.
@@ -1013,12 +1108,10 @@ struct State {
 impl State {
     /// What the button to commit says it commits.
     fn commit_label(self) -> &'static str {
-        if self.staged {
-            "Commit _Staged"
-        } else if self.merging {
+        if self.merging && !self.staged {
             "Commit _Merge"
         } else {
-            "Commit _All"
+            "_Commit"
         }
     }
 
@@ -1232,9 +1325,10 @@ fn branch_menu(branch: &Branch) -> gtk::GestureClick {
     })
 }
 
-/// The rows listing the changes of `status`, in the work tree at `top`: the
-/// conflicts, then what is staged, then what is not.
-fn rows(top: &gio::File, status: &Status) -> Vec<glib::BoxedAnyObject> {
+/// The rows listing the changes of `status`, in the work tree at `top`, with
+/// `counts` of them, each by its path from `root`, the project's folder:
+/// the conflicts, then what is staged, then what is not.
+fn rows(top: &Path, root: &Path, status: &Status, counts: &Counts) -> Vec<glib::BoxedAnyObject> {
     let mut rows = Vec::new();
     for section in [Section::Conflicts, Section::Staged, Section::Changes] {
         rows.extend(
@@ -1247,11 +1341,26 @@ fn rows(top: &gio::File, status: &Status) -> Vec<glib::BoxedAnyObject> {
                 .map(|change| Row {
                     section,
                     change: change.clone(),
-                    heading: listing::heading(Some(top), &top.resolve_relative_path(&change.path)),
+                    name: shown_path(top, root, &change.path),
+                    count: match section {
+                        Section::Conflicts => None,
+                        Section::Staged => counts.staged.get(&change.path).copied(),
+                        Section::Changes => counts.unstaged.get(&change.path).copied(),
+                    },
                 }),
         );
     }
     rows.into_iter().map(glib::BoxedAnyObject::new).collect()
+}
+
+/// The path to show of `path`, from `top`, the top of the work tree: from
+/// `root`, the project's folder, if it is in it, or else from `top`.
+fn shown_path(top: &Path, root: &Path, path: &Path) -> String {
+    let full = top.join(path);
+    full.strip_prefix(root)
+        .unwrap_or(path)
+        .to_string_lossy()
+        .into_owned()
 }
 
 /// How a file has changed in `section`, as a letter, the style to colour it
@@ -1277,8 +1386,9 @@ fn kind(section: Section, change: &Change) -> (&'static str, &'static str, &'sta
 }
 
 /// Makes the rows of the changes: a letter for how a file has changed, its
-/// name and folder, and a group of buttons: to stage it, or unstage it, to
-/// discard its changes, clicked twice, and to go to it.
+/// path, and how many characters it adds and removes, faded if not staged,
+/// with a menu to stage it, or unstage it, to discard its changes, and to
+/// go to it.
 fn factory() -> gtk::SignalListItemFactory {
     let factory = gtk::SignalListItemFactory::new();
     factory.connect_setup(|_, item| {
@@ -1290,47 +1400,60 @@ fn factory() -> gtk::SignalListItemFactory {
         let name = gtk::Label::builder()
             .xalign(0.0)
             .hexpand(true)
-            .ellipsize(pango::EllipsizeMode::End)
-            .use_markup(true)
+            .ellipsize(pango::EllipsizeMode::Start)
             .build();
-        let stage = gtk::Button::new();
-        let discard = gtk::Button::builder()
-            .icon_name(DISCARD_ICON)
-            .tooltip_text("Discard Changes")
+        let added = gtk::Label::builder()
+            .css_classes(["numeric", "success"])
             .build();
-        let shown = item.downgrade();
-        click_twice(&discard, move |discard| {
-            let Some(object) = (shown.upgrade())
-                .and_then(|item| item.item())
-                .and_downcast::<glib::BoxedAnyObject>()
-            else {
-                return;
-            };
-            let path = (object.borrow::<Row>().change.path)
-                .to_string_lossy()
-                .to_variant();
-            let _ = discard.activate_action("git.discard", Some(&path));
-        });
-        let go_to = gtk::Button::builder()
-            .icon_name(GO_TO_ICON)
-            .tooltip_text("Open File")
-            .action_name("git.open")
+        let removed = gtk::Label::builder()
+            .css_classes(["numeric", "error"])
             .build();
-        let buttons = gtk::Box::builder()
-            .valign(gtk::Align::Center)
-            .css_classes(["linked", "change-buttons"])
-            .build();
-        buttons.append(&stage);
-        buttons.append(&discard);
-        buttons.append(&go_to);
         let content = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         content.append(&letter);
         content.append(&name);
-        content.append(&buttons);
+        content.append(&added);
+        content.append(&removed);
+        let shown = item.downgrade();
+        content.add_controller(menu_on_click(move |_| {
+            let object = (shown.upgrade())
+                .and_then(|item| item.item())
+                .and_downcast::<glib::BoxedAnyObject>()?;
+            Some(change_menu(&object.borrow::<Row>()))
+        }));
         item.set_child(Some(&content));
     });
     factory.connect_bind(|_, item| bind(list_item(item)));
     factory
+}
+
+/// The menu of `row`: to stage its file's changes, or unstage them, or
+/// mark a conflict resolved, to discard its changes, but a conflict's, and
+/// to go to the file.
+fn change_menu(row: &Row) -> gio::Menu {
+    let path = row.change.path.to_string_lossy().to_variant();
+    let item = |label: &str, action: &str| {
+        let item = gio::MenuItem::new(Some(label), None);
+        item.set_action_and_target_value(Some(action), Some(&path));
+        item
+    };
+    let changes = gio::Menu::new();
+    match row.section {
+        Section::Staged => {
+            changes.append_item(&item("_Unstage", "git.unstage"));
+            changes.append_item(&item("_Discard Changes", "git.discard"));
+        }
+        Section::Changes => {
+            changes.append_item(&item("_Stage", "git.stage"));
+            changes.append_item(&item("_Discard Changes", "git.discard-unstaged"));
+        }
+        Section::Conflicts => {
+            changes.append_item(&item("_Mark Resolved", "git.stage"));
+        }
+    }
+    let menu = gio::Menu::new();
+    menu.append_section(None, &changes);
+    menu.append_item(&item("_View in File", "git.open"));
+    menu
 }
 
 /// Shows the file that `item` holds.
@@ -1340,16 +1463,13 @@ fn bind(item: &gtk::ListItem) {
     };
     let letter = content.first_child();
     let name = letter.as_ref().and_then(gtk::Widget::next_sibling);
-    let buttons = name.as_ref().and_then(gtk::Widget::next_sibling);
-    let stage = buttons.as_ref().and_then(gtk::Widget::first_child);
-    let discard = stage.as_ref().and_then(gtk::Widget::next_sibling);
-    let go_to = discard.as_ref().and_then(gtk::Widget::next_sibling);
-    let (Some(letter), Some(name), Some(stage), Some(discard), Some(go_to)) = (
+    let added = name.as_ref().and_then(gtk::Widget::next_sibling);
+    let removed = added.as_ref().and_then(gtk::Widget::next_sibling);
+    let (Some(letter), Some(name), Some(added), Some(removed)) = (
         letter.and_downcast::<gtk::Label>(),
         name.and_downcast::<gtk::Label>(),
-        stage.and_downcast::<gtk::Button>(),
-        discard.and_downcast::<gtk::Button>(),
-        go_to.and_downcast::<gtk::Button>(),
+        added.and_downcast::<gtk::Label>(),
+        removed.and_downcast::<gtk::Label>(),
     ) else {
         return;
     };
@@ -1359,33 +1479,30 @@ fn bind(item: &gtk::ListItem) {
     let Row {
         section,
         change,
-        heading,
+        name: shown,
+        count,
     } = &*object.borrow::<Row>();
     let (code, style, said) = kind(*section, change);
     letter.set_label(code);
     letter.set_css_classes(&["git-status", style]);
     letter.set_tooltip_text(Some(said));
-    name.set_markup(heading);
-    let path = change.path.to_string_lossy().into_owned();
+    name.set_label(shown);
+    let path = change.path.to_string_lossy();
     name.set_tooltip_text(Some(&match &change.from {
         Some(from) => format!("{path}, renamed from {}", from.to_string_lossy()),
-        None => path.clone(),
+        None => path.into_owned(),
     }));
-    let target = path.to_variant();
-    // What staging does, as it is staged or not: a conflict is resolved,
-    // and not discarded.
-    let (icon, tooltip, action) = match section {
-        Section::Staged => (UNSTAGE_ICON, "Unstage", "git.unstage"),
-        Section::Conflicts => ("object-select-symbolic", "Mark Resolved", "git.stage"),
-        Section::Changes => (STAGE_ICON, "Stage", "git.stage"),
-    };
-    stage.set_icon_name(icon);
-    stage.set_tooltip_text(Some(tooltip));
-    stage.set_action_target_value(Some(&target));
-    stage.set_action_name(Some(action));
-    disarm(&discard);
-    discard.set_visible(*section != Section::Conflicts);
-    go_to.set_action_target_value(Some(&target));
+    let count = count.unwrap_or_default();
+    added.set_label(&format!("+{}", count.added));
+    added.set_visible(count.added > 0);
+    removed.set_label(&format!("\u{2212}{}", count.removed));
+    removed.set_visible(count.removed > 0);
+    // What is not staged is faded.
+    if *section == Section::Changes {
+        content.add_css_class("dim-label");
+    } else {
+        content.remove_css_class("dim-label");
+    }
 }
 
 /// Shows how the file of the row at `position` in `list` has changed.
