@@ -510,9 +510,7 @@ impl Diff {
             if diff.imp().writing.replace(true) {
                 return;
             }
-            if action == Action::Discard {
-                window.hold_changes();
-            }
+            let hold = (action == Action::Discard).then(|| window.hold_changes());
             let result = diff.write(&pick.changes, action).await;
             diff.imp().writing.set(false);
             if action == Action::Discard
@@ -520,6 +518,7 @@ impl Diff {
             {
                 window.files_changed(&[path]);
             }
+            drop(hold);
             if let Err(err) = result {
                 let what = match action {
                     Action::Stage => "Stage",

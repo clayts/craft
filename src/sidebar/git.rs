@@ -23,7 +23,7 @@ use crate::sidebar::listing::{self, list_item};
 use crate::ui::{
     DISCARD_ICON, Latest, STAGE_ICON, Timer, UNSTAGE_ICON, confirm, display_name, menu_on_click,
 };
-use crate::window::Window;
+use crate::window::{Hold, Window};
 
 /// How long after git's own files change the page asks git again, so that a
 /// burst of changes, as committing makes, asks once.
@@ -140,10 +140,9 @@ struct Inner {
     /// How long until the spinner shows, so that quick work, such as
     /// staging, does not flash it.
     spin: Timer,
-    /// Before git did what may have changed files in the work tree, the
-    /// files changed and the commit checked out, to tell language servers
-    /// of what changed once the state is known.
-    touched: RefCell<Option<(Vec<PathBuf>, Option<String>)>>,
+    /// What git may have changed files in the work tree from, to tell of
+    /// what changed once the state is known.
+    touched: RefCell<Option<Touched>>,
     /// The popover for switching branches, closed as one is chosen.
     branches: gtk::Popover,
     refreshing: Latest,
@@ -320,7 +319,8 @@ impl Inner {
 
     /// Says that there is no work tree, `why`, offering to make one if `init`.
     fn show_none(&self, why: &str, init: bool) {
-        // Git's work done, with no work tree to say what it changed.
+        // Git's work done, with no work tree to say what it changed, its hold
+        // going with it.
         if self.touched.take().is_some()
             && let Some(window) = self.window()
         {
@@ -341,8 +341,8 @@ impl Inner {
     /// its changes, watching its git directory, `dir`.
     fn show_status(self: &Rc<Self>, top: &Path, dir: &Path, status: Status, counts: Counts) {
         // Once git is done, not as it changes its own files meanwhile.
-        if let Some((before, commit)) = (!self.busy.get()).then(|| self.touched.take()).flatten() {
-            self.tell_servers(top, before, commit, &status);
+        if let Some(touched) = (!self.busy.get()).then(|| self.touched.take()).flatten() {
+            self.tell_servers(top, touched, &status);
         }
         self.watch(dir);
         let moved = self.top.borrow().as_deref() != Some(top);
@@ -390,20 +390,19 @@ impl Inner {
         }
     }
 
-    /// Tells the language servers which files in the work tree at `top` git
-    /// may have changed: those changed `before` it did, or now, by `status`,
-    /// and if it checked out another commit than `commit`, those that
-    /// differ between the two.
-    fn tell_servers(
-        &self,
-        top: &Path,
-        before: Vec<PathBuf>,
-        commit: Option<String>,
-        status: &Status,
-    ) {
+    /// Tells the window which files in the work tree at `top` git may have
+    /// changed, `touched`: those changed before it did, or now, by `status`,
+    /// and if it checked out another commit than before, those that differ
+    /// between the two. Then the editors' hold ends.
+    fn tell_servers(&self, top: &Path, touched: Touched, status: &Status) {
         let Some(window) = self.window() else {
             return;
         };
+        let Touched {
+            before,
+            commit,
+            hold,
+        } = touched;
         let mut paths = before;
         paths.extend(changed_paths(status));
         let commits = commit
@@ -425,6 +424,7 @@ impl Inner {
             paths.dedup();
             let paths: Vec<PathBuf> = paths.into_iter().map(|path| top.join(path)).collect();
             window.files_changed(&paths);
+            drop(hold);
         });
     }
 
@@ -514,12 +514,22 @@ impl Inner {
         }
         self.branches.popdown();
         if TOUCHING.contains(&what) {
-            if let Some(window) = self.window() {
-                window.hold_changes();
-            }
             let status = self.status.borrow();
-            self.touched
-                .replace(Some((changed_paths(&status), status.commit.clone())));
+            let mut before = changed_paths(&status);
+            // Begun before the last such task was taken up: what both may
+            // have changed, since the commit before both, under its hold.
+            let touched = match self.touched.take() {
+                Some(earlier) => {
+                    before.extend(earlier.before);
+                    Touched { before, ..earlier }
+                }
+                None => Touched {
+                    before,
+                    commit: status.commit.clone(),
+                    hold: self.window().map(|window| window.hold_changes()),
+                },
+            };
+            self.touched.replace(Some(touched));
         }
         let later = Rc::downgrade(self);
         self.spin.start(SPIN, move || {
@@ -1523,6 +1533,15 @@ fn branch_menu(branch: &Branch) -> gtk::GestureClick {
         menu.append_item(&delete);
         Some(menu)
     })
+}
+
+/// What git may change files from, as it is set to work on them: the files
+/// changed and the commit checked out before, and the hold on the editors'
+/// saying their files changed, which ends once they have been told what did.
+struct Touched {
+    before: Vec<PathBuf>,
+    commit: Option<String>,
+    hold: Option<Hold>,
 }
 
 /// The paths of the files changed in `status`, from the top of the work

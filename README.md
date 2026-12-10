@@ -48,9 +48,11 @@ Craft looks for, and each language's identifier, are listed in
 [`src/lsp/mod.rs`](src/lsp/mod.rs). Beside a language's server, Craft runs its
 linters, where they are found: rumdl for Markdown, Ruff for Python, Biome for
 JavaScript, TypeScript, JSON and CSS, and TFLint for Terraform. What they find
-wrong is underlined, with their fixes among the code actions, and they format
-files that the language's server does not, as rumdl does Markdown and Ruff
-Python. A linter not found is no error. Other linters are run by servers:
+wrong is underlined, with their fixes among the code actions, but for what the
+language's server finds too, such as syntax errors, which they leave to it
+while it runs. They format files that the language's server does not, as rumdl
+does Markdown and Ruff Python, once it is known not to. A linter not found is
+no error. Other linters are run by servers:
 rust-analyzer runs clippy, bash-language-server ShellCheck, clangd clang-tidy,
 and ruby-lsp RuboCop, where they are installed. Spell checking uses the
 dictionaries Enchant finds, such as Hunspell's. Launch Terminal opens

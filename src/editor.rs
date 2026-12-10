@@ -100,10 +100,8 @@ mod imp {
         /// Whether the text was as on disk when the banner first said the
         /// file had changed, so that nothing would be lost in reloading it.
         pub(super) clean: Cell<bool>,
-        /// Whether git is at work on the files, so that the file's changing
-        /// waits to be taken up until git is done, as it may be read anew.
-        pub(super) holding: Cell<bool>,
-        /// Whether the file changed while held, to be taken up once not.
+        /// Whether the file changed while git was at work on files, to be
+        /// taken up once it is done, unless it is read anew.
         pub(super) held: Cell<bool>,
         /// Hides the cursor's position a moment after it last moved.
         position_timer: crate::ui::Timer,
@@ -561,9 +559,8 @@ impl Editor {
     fn menu_opening(&self) {
         let imp = self.imp();
         let symbols = (self.document()).is_some_and(|document| document.finds_symbols());
-        let documents = self.documents();
-        let formats = documents.iter().any(|document| document.formats());
-        let actions = (documents.iter()).any(|document| document.offers_code_actions());
+        let formats = self.formatter().is_some();
+        let actions = (self.documents().iter()).any(|document| document.offers_code_actions());
         if let (Some(section), Some(offered)) = (imp.server_section.get(), imp.code_actions.get()) {
             section.remove_all();
             if symbols {
@@ -610,6 +607,21 @@ impl Editor {
 
     pub fn set_linters(&self, linters: Vec<Rc<Document>>) {
         self.imp().linters.replace(linters);
+    }
+
+    /// What formats the file: its server, if it does, or else, once the
+    /// server is known not to, or if there is none, the first of its linters
+    /// that does.
+    fn formatter(&self) -> Option<Rc<Document>> {
+        let imp = self.imp();
+        match imp.document.borrow().clone() {
+            Some(document) if document.formats() => return Some(document),
+            Some(document) if document.is_starting() => return None,
+            _ => {}
+        }
+        (imp.linters.borrow().iter())
+            .find(|linter| linter.formats())
+            .cloned()
     }
 
     /// The file as its server sees it, then as its linters do.
@@ -819,7 +831,7 @@ impl Editor {
         };
         // Git, at work, may have the text read anew once done, unedited as it
         // is, so that saying the file changed would only flash.
-        if imp.holding.get() && !imp.banner.is_revealed() && !imp.buffer.is_modified() {
+        if self.holds_changes() && !imp.banner.is_revealed() && !imp.buffer.is_modified() {
             imp.held.set(true);
             return;
         }
@@ -841,17 +853,17 @@ impl Editor {
         imp.banner.set_revealed(true);
     }
 
-    /// Holds off taking up the file's changing on disk while git is at work,
-    /// until [`Self::release_changes`].
-    pub fn hold_changes(&self) {
-        self.imp().holding.set(true);
+    /// Whether git is at work on files, as the window says, so that the
+    /// file's changing waits to be taken up until it is done.
+    fn holds_changes(&self) -> bool {
+        (self.root().and_downcast::<crate::window::Window>())
+            .is_some_and(|window| window.holds_changes())
     }
 
-    /// Takes up the file's changing on disk while held, unless it has been
-    /// read anew since, as git is done.
+    /// Takes up the file's changing on disk while git was at work, unless it
+    /// has been read anew since, as git is done.
     pub fn release_changes(&self) {
         let imp = self.imp();
-        imp.holding.set(false);
         if imp.held.take() {
             let editor = self.clone();
             glib::spawn_future_local(async move { editor.changed().await });
@@ -907,10 +919,10 @@ impl Editor {
 
     /// Has the file's server format it, or else the first of its linters
     /// that formats, if it answers in time and the text has not changed
-    /// meanwhile.
+    /// meanwhile. While the server starts, neither does, as it may format,
+    /// and the file should be formatted one way.
     pub async fn format(&self) {
-        let Some(document) = (self.documents().into_iter()).find(|document| document.formats())
-        else {
+        let Some(document) = self.formatter() else {
             return;
         };
         let imp = self.imp();

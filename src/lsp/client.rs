@@ -741,21 +741,29 @@ impl Client {
         // Servers may escape URIs differently; GIO's form is the key.
         let file = gio::File::for_uri(params.uri.as_str());
         let uri = file.uri();
-        let mut diagnosed = self.diagnosed.borrow_mut();
-        if params.diagnostics.is_empty() {
-            diagnosed.remove(uri.as_str());
-        } else {
-            diagnosed.insert(uri.to_string());
-        }
-        drop(diagnosed);
-        (self.status).diagnosed(self.name(), &file, &params.diagnostics, self.encoding());
         let document = self
             .documents
             .borrow()
             .get(uri.as_str())
             .and_then(Weak::upgrade);
+        let mut diagnostics = params.diagnostics;
+        // What the file's server finds too, a linter leaves to it.
+        if document
+            .as_ref()
+            .is_some_and(|document| document.is_served())
+        {
+            diagnostics.retain(|diagnostic| !self.server.duplicates(diagnostic));
+        }
+        let mut diagnosed = self.diagnosed.borrow_mut();
+        if diagnostics.is_empty() {
+            diagnosed.remove(uri.as_str());
+        } else {
+            diagnosed.insert(uri.to_string());
+        }
+        drop(diagnosed);
+        (self.status).diagnosed(self.name(), &file, &diagnostics, self.encoding());
         if let Some(document) = document {
-            document.set_diagnostics(params.version, params.diagnostics);
+            document.set_diagnostics(params.version, diagnostics);
         }
     }
 

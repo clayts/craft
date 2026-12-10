@@ -219,6 +219,20 @@ impl Document {
         self.lints
     }
 
+    /// Whether, for a linter's document, the file's server is there to find
+    /// what the linter finds too: running, or starting.
+    pub(super) fn is_served(&self) -> bool {
+        self.lints
+            && (self.editor().and_then(|editor| editor.document()))
+                .is_some_and(|document| !document.client.is_stopped())
+    }
+
+    /// Whether the server is yet to say what it does: starting, or starting
+    /// again, rather than running or stopped.
+    pub fn is_starting(&self) -> bool {
+        !self.client.is_stopped() && !self.takes(|_| true)
+    }
+
     /// Whether it highlights the text as the server picks it out, as a
     /// linter's does not.
     fn highlights(&self) -> bool {
@@ -469,13 +483,24 @@ impl Document {
         }
     }
 
-    /// Ranks `tag` below the diagnostics' tags, so that their underlines show
-    /// over any of its own.
+    /// Ranks `tag` below the diagnostics' tags, its server's and its
+    /// linters', so that their underlines show over any of its own.
     pub(super) fn rank_below_diagnostics(&self, tag: &gtk::TextTag) {
-        let diagnostics = self.diagnostics.borrow();
-        if let Some(lowest) = diagnostics.iter().map(|(tag, ..)| tag.priority()).min() {
+        let documents = (self.editor()).map_or_else(Vec::new, |editor| editor.documents());
+        let lowest = (documents.iter())
+            .filter_map(|document| document.lowest_diagnostic())
+            .chain(self.lowest_diagnostic())
+            .min();
+        if let Some(lowest) = lowest {
             tag.set_priority(lowest);
         }
+    }
+
+    /// The priority of the lowest of the diagnostics' tags, if any.
+    fn lowest_diagnostic(&self) -> Option<i32> {
+        (self.diagnostics.borrow().iter())
+            .map(|(tag, ..)| tag.priority())
+            .min()
     }
 
     /// How bad each of the diagnostics at `iter` is, and its message.

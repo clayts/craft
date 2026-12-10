@@ -653,21 +653,36 @@ pub async fn status(top: &Path, dir: &Path) -> Result<Status, String> {
     .await?;
     let mut status = parse_status(&out);
     if gio::File::for_path(dir.join("MERGE_HEAD")).query_exists(gio::Cancellable::NONE) {
+        // Unset, git exits with 1, and comments with `#`.
+        let config = ["config", "--get-regexp", r"^core\.comment(char|string)$"];
+        let comment = comment_string(&run(top, config).await.unwrap_or_default());
         let suggested = gio::File::for_path(dir.join("MERGE_MSG"))
             .load_contents_future()
             .await
-            .map(|(bytes, _)| merge_message(&bytes));
+            .map(|(bytes, _)| merge_message(&bytes, &comment));
         status.merge = Some(suggested.unwrap_or_default());
     }
     Ok(status)
 }
 
+/// What starts the lines git comments out of messages, by `out`, what
+/// `git config --get-regexp` gives of `core.commentChar` and
+/// `core.commentString`, the last set winning: `#`, unless it sets another,
+/// as it does too with `auto`, until a commit chooses one.
+fn comment_string(out: &[u8]) -> String {
+    (String::from_utf8_lossy(out).lines().last())
+        .and_then(|line| line.split_once(' '))
+        .map(|(_, value)| value.to_owned())
+        .filter(|value| !value.is_empty() && value != "auto")
+        .unwrap_or_else(|| "#".to_owned())
+}
+
 /// The message in `bytes`, as git writes it to suggest one, without the
-/// lines it comments out.
-fn merge_message(bytes: &[u8]) -> String {
+/// lines it comments out, those starting with `comment`.
+fn merge_message(bytes: &[u8], comment: &str) -> String {
     String::from_utf8_lossy(bytes)
         .lines()
-        .filter(|line| !line.starts_with('#'))
+        .filter(|line| !line.starts_with(comment))
         .collect::<Vec<_>>()
         .join("\n")
         .trim()
@@ -914,8 +929,9 @@ mod tests {
     use gtk::glib;
 
     use super::{
-        Branch, Change, Count, Status, check_ignore, counts, delete_branch, failure, files,
-        merge_message, parse_branches, parse_status, status, unquote, untracked_count,
+        Branch, Change, Count, Status, check_ignore, comment_string, counts, delete_branch,
+        failure, files, merge_message, parse_branches, parse_status, status, unquote,
+        untracked_count,
     };
 
     /// What git says it ignores of `paths`, all in `folder`.
@@ -1090,7 +1106,28 @@ mod tests {
     #[test]
     fn merge_messages_are_without_comments() {
         let written = "Merge branch 'other'\n\n# Conflicts:\n#\tf\n";
-        assert_eq!(merge_message(written.as_bytes()), "Merge branch 'other'");
+        assert_eq!(
+            merge_message(written.as_bytes(), "#"),
+            "Merge branch 'other'"
+        );
+        // With another comment character, lines starting with `#` are kept.
+        let written = "Merge branch 'other'\n\n#42 is fixed\n; Conflicts:\n;\tf\n";
+        assert_eq!(
+            merge_message(written.as_bytes(), ";"),
+            "Merge branch 'other'\n\n#42 is fixed"
+        );
+    }
+
+    #[test]
+    fn comments_start_as_git_is_configured() {
+        assert_eq!(comment_string(b""), "#");
+        assert_eq!(comment_string(b"core.commentchar ;\n"), ";");
+        assert_eq!(comment_string(b"core.commentchar auto\n"), "#");
+        // The last set wins.
+        assert_eq!(
+            comment_string(b"core.commentchar ;\ncore.commentstring //\n"),
+            "//"
+        );
     }
 
     #[test]

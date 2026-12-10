@@ -26,7 +26,8 @@ use gtk::prelude::*;
 use gtk::{gio, glib};
 use lsp_types::notification::DidChangeWatchedFiles;
 use lsp_types::{
-    Diagnostic, DiagnosticSeverity, DidChangeWatchedFilesParams, FileChangeType, FileEvent, Uri,
+    Diagnostic, DiagnosticSeverity, DidChangeWatchedFilesParams, FileChangeType, FileEvent,
+    NumberOrString, Uri,
 };
 
 pub use actions::{Action, Origin, apply_edits, replace_all};
@@ -55,6 +56,10 @@ struct Server {
     /// wrong, and fixes it, and formats where that server does not. A linter
     /// not found is no error, as it is up to the project to have it.
     lints: bool,
+    /// The codes of what a linter finds that the language's server finds
+    /// too, which it leaves to the server, while that runs, rather than say
+    /// twice.
+    duplicates: &'static [&'static str],
 }
 
 impl Server {
@@ -62,6 +67,17 @@ impl Server {
     /// until one is found.
     fn name(&self) -> &'static str {
         self.commands[0][0]
+    }
+
+    /// Whether the language's server finds `diagnostic` too, as a linter
+    /// may know.
+    fn duplicates(&self, diagnostic: &Diagnostic) -> bool {
+        let code = match &diagnostic.code {
+            Some(NumberOrString::String(code)) => code.clone(),
+            Some(NumberOrString::Number(code)) => code.to_string(),
+            None => return false,
+        };
+        self.duplicates.contains(&code.as_str())
     }
 
     /// Says that none of the server's programs is on the PATH.
@@ -92,6 +108,7 @@ const fn known(
         commands,
         languages,
         lints: false,
+        duplicates: &[],
     }
 }
 
@@ -99,11 +116,13 @@ const fn known(
 const fn linter(
     commands: &'static [&'static [&'static str]],
     languages: &'static [(&'static str, &'static str)],
+    duplicates: &'static [&'static str],
 ) -> Server {
     Server {
         commands,
         languages,
         lints: true,
+        duplicates,
     }
 }
 
@@ -112,11 +131,15 @@ const fn linter(
 /// `rubocop`, where they are installed, and rust-analyzer clippy, as Craft
 /// sets it to.
 const LINTERS: &[Server] = &[
-    linter(&[&["rumdl", "server"]], &[("markdown", "markdown")]),
+    linter(&[&["rumdl", "server"]], &[("markdown", "markdown")], &[]),
+    // Python's servers find syntax errors, unused imports and variables,
+    // undefined names and redefinitions too.
     linter(
         &[&["ruff", "server"]],
         &[("python3", "python"), ("python", "python")],
+        &["invalid-syntax", "F401", "F811", "F821", "F841"],
     ),
+    // The servers of its languages find syntax errors too.
     linter(
         &[&["biome", "lsp-proxy"]],
         &[
@@ -127,10 +150,12 @@ const LINTERS: &[Server] = &[
             ("json", "json"),
             ("css", "css"),
         ],
+        &["parse"],
     ),
     linter(
         &[&["tflint", "--langserver"]],
         &[("terraform", "terraform")],
+        &[],
     ),
 ];
 
@@ -462,6 +487,7 @@ fn add(servers: &mut Vec<Server>, command: &'static [&'static str], id: &str, li
             commands: vec![command].leak(),
             languages: languages.leak(),
             lints,
+            duplicates: &[],
         });
     }
 }
@@ -767,6 +793,27 @@ mod tests {
         );
         assert!(LINTERS.iter().all(|linter| linter.lints));
         assert!(KNOWN.iter().all(|server| !server.lints));
+    }
+
+    #[test]
+    fn linters_know_what_servers_find_too() {
+        let ruff = LINTERS
+            .iter()
+            .find(|linter| linter.name() == "ruff")
+            .unwrap();
+        let found = |code: Option<NumberOrString>| Diagnostic {
+            code,
+            ..Diagnostic::default()
+        };
+        assert!(ruff.duplicates(&found(Some(NumberOrString::String("F401".into())))));
+        assert!(!ruff.duplicates(&found(Some(NumberOrString::String("E501".into())))));
+        assert!(!ruff.duplicates(&found(None)));
+        let configured = linters(&linter_overrides(&[("markdown", &[&["md-lint"]])]));
+        assert!(
+            configured
+                .iter()
+                .all(|linter| linter.name() != "md-lint" || linter.duplicates.is_empty())
+        );
     }
 
     #[test]

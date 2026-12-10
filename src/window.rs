@@ -61,6 +61,9 @@ mod imp {
         pub(super) diagnostics: Diagnostics,
         /// Whether any language server is running.
         pub(super) running: Cell<bool>,
+        /// How many of git's tasks are at work on files, while which editors
+        /// hold off saying that their files changed.
+        pub(super) holds: Cell<u32>,
     }
 
     #[glib::object_subclass]
@@ -189,6 +192,11 @@ mod imp {
                     if let Some(editor) = Tab::of(page).editor() {
                         obj.imp().servers.attach(editor);
                         editor.view().set_wrap_mode(wrap_mode(obj.wraps_lines()));
+                        // What it held off saying in another window, it says
+                        // now, unless git is at work for this one too.
+                        if !obj.holds_changes() {
+                            editor.release_changes();
+                        }
                     }
                 }
             ));
@@ -283,6 +291,20 @@ glib::wrapper! {
         @extends adw::ApplicationWindow, gtk::ApplicationWindow, gtk::Window, gtk::Widget,
         @implements gio::ActionGroup, gio::ActionMap, gtk::Accessible, gtk::Buildable,
             gtk::ConstraintTarget, gtk::Native, gtk::Root, gtk::ShortcutManager;
+}
+
+/// Holds off the editors of the windows open as it was made saying that
+/// their files changed on disk, while git is at work on files, until it is
+/// dropped, whatever becomes of git's work.
+#[must_use]
+pub struct Hold(Vec<glib::WeakRef<Window>>);
+
+impl Drop for Hold {
+    fn drop(&mut self) {
+        for win in self.0.iter().filter_map(glib::WeakRef::upgrade) {
+            win.release_changes();
+        }
+    }
 }
 
 impl Window {
@@ -500,20 +522,66 @@ impl Window {
         }
     }
 
-    /// Has the editors hold off saying that their files changed on disk, as
-    /// git is about to change them, until [`Self::files_changed`].
-    pub fn hold_changes(&self) {
-        for editor in self.editors() {
-            editor.hold_changes();
+    /// Has the editors of every window hold off saying that their files
+    /// changed on disk, as git is about to change them, until the hold is
+    /// dropped, once [`Self::files_changed`] has said what it changed.
+    pub fn hold_changes(&self) -> Hold {
+        let windows = self.siblings();
+        for win in &windows {
+            let holds = &win.imp().holds;
+            holds.set(holds.get() + 1);
+        }
+        Hold(windows.iter().map(ObjectExt::downgrade).collect())
+    }
+
+    /// Whether git is at work on files, so that this window's editors hold
+    /// off saying that their files changed.
+    pub fn holds_changes(&self) -> bool {
+        self.imp().holds.get() > 0
+    }
+
+    /// Ends a hold on the editors' saying that their files changed: once no
+    /// hold is left, they say so of the files that changed meanwhile and
+    /// were not read anew.
+    fn release_changes(&self) {
+        let holds = &self.imp().holds;
+        holds.set(holds.get().saturating_sub(1));
+        if holds.get() == 0 {
+            for editor in self.editors() {
+                editor.release_changes();
+            }
         }
     }
 
-    /// Takes up git's changing the files at `paths` on disk: the editors
-    /// holding them as they were read them anew, unless that would lose
-    /// edits, and the language servers hear of them, for what they find
-    /// wrong to be found anew. Editors held off saying their files changed
-    /// say so now, of those not read anew.
+    /// Takes up git's changing the files at `paths` on disk, in every window:
+    /// the editors holding them as they were read them anew, unless that
+    /// would lose edits, and the language servers hear of them, for what they
+    /// find wrong to be found anew: this window's, and another's of those in
+    /// its project or open in it.
     pub fn files_changed(&self, paths: &[PathBuf]) {
+        for win in self.siblings() {
+            if win == *self {
+                win.take_up_changes(paths, true);
+                continue;
+            }
+            let open: Vec<PathBuf> = (win.editors())
+                .filter_map(|editor| editor.file().path())
+                .collect();
+            let root = win.project().and_then(|project| project.path());
+            let theirs: Vec<PathBuf> = (paths.iter())
+                .filter(|path| {
+                    root.as_ref().is_some_and(|root| path.starts_with(root)) || open.contains(path)
+                })
+                .cloned()
+                .collect();
+            win.take_up_changes(&theirs, false);
+        }
+    }
+
+    /// Takes up git's changing the files at `paths` on disk in this window,
+    /// as [`Self::files_changed`] does, telling the servers even of no files
+    /// if `told`, for them to check anew what they check on save.
+    fn take_up_changes(&self, paths: &[PathBuf], told: bool) {
         for editor in self.editors() {
             if editor
                 .file()
@@ -522,9 +590,10 @@ impl Window {
             {
                 editor.reload_if_clean();
             }
-            editor.release_changes();
         }
-        self.imp().servers.files_changed(paths);
+        if told || !paths.is_empty() {
+            self.imp().servers.files_changed(paths);
+        }
     }
 
     /// Has git's page in the sidebar and the tabs showing changes ask git
@@ -623,10 +692,16 @@ impl Window {
             });
     }
 
-    /// Opens `folder` as the project in this window, in place of any other.
-    /// The tabs open stay, but for new documents never changed.
+    /// Opens `folder` as the project in this window, in place of any other,
+    /// unless it is the project already. The tabs open stay, but for new
+    /// documents never changed.
     pub fn open_project(&self, folder: &gio::File) {
-        self.set_project(folder);
+        if self.project().is_some_and(|project| project.equal(folder)) {
+            // Still the latest opened.
+            recent::add_folder(folder);
+        } else {
+            self.set_project(folder);
+        }
         let tabs = &self.imp().tabs;
         for tab in self.tabs().filter(Tab::is_blank).collect::<Vec<_>>() {
             tabs.close_page(&tabs.page(tab.widget()));
