@@ -32,7 +32,8 @@ mod imp {
     use gtk::{gio, glib};
 
     use super::{
-        ACTIONS, CAPTURED, Listener, Tab, main_menu, recent, shortcuts, wrap_lines, wrap_mode,
+        ACTIONS, CAPTURED, Listener, Tab, main_menu, open_menu, open_recent, recent, shortcuts,
+        wrap_lines, wrap_mode,
     };
     use crate::editor::Editor;
     use crate::lsp;
@@ -125,6 +126,7 @@ mod imp {
             obj.set_content(Some(&self.toasts));
 
             obj.add_action(&wrap_lines(&obj));
+            obj.add_action(&open_recent(&obj));
             self.connect_tabs();
             // Shortcuts that text views would take for themselves, as they
             // take Ctrl+Enter to start a line, are the window's first.
@@ -167,21 +169,21 @@ mod imp {
     }
 
     impl Window {
-        /// The page shown while nothing is open, offering to open a folder,
-        /// or one opened lately.
+        /// The page shown while nothing is open, offering to open a file or
+        /// a folder, or one opened lately.
         fn welcome(&self) -> adw::StatusPage {
             let obj = self.obj();
-            let open = gtk::Button::builder()
-                .label("_Open Folder…")
+            let open = gtk::MenuButton::builder()
+                .label("_Open…")
                 .use_underline(true)
-                .action_name("win.open-folder")
+                .menu_model(&open_menu())
                 .halign(gtk::Align::Center)
                 .css_classes(["pill", "suggested-action"])
                 .build();
             let recent = recent::list(glib::clone!(
                 #[weak]
                 obj,
-                move |folder| obj.set_project(&folder)
+                move |uri| recent::open(&obj, uri)
             ));
             let choices = gtk::Box::new(gtk::Orientation::Vertical, 24);
             choices.append(&open);
@@ -192,7 +194,7 @@ mod imp {
                     .build(),
             );
             adw::StatusPage::builder()
-                .title("Open a Folder")
+                .title("Craft")
                 .child(&choices)
                 .build()
         }
@@ -328,7 +330,7 @@ impl Window {
     pub fn set_project(&self, root: &gio::File) {
         let imp = self.imp();
         imp.project.replace(Some(root.clone()));
-        recent::add(root);
+        recent::add_folder(root);
         imp.servers.set_root(root, self.editors());
         let tree = file_tree::new(
             root,
@@ -408,6 +410,10 @@ impl Window {
         match result {
             // The same file may have been opened while this one was read.
             Ok(tab) => Some(win.select(&file).unwrap_or_else(|| {
+                // Files opened outside any project are offered again later.
+                if win.project().is_none() {
+                    recent::add_file(&file);
+                }
                 // Unless another tab has been selected meanwhile.
                 let replaced = selected.filter(|selected| {
                     visiting
@@ -579,6 +585,26 @@ impl Window {
     fn tabs(&self) -> impl Iterator<Item = Tab> + '_ {
         let tabs = &self.imp().tabs;
         (0..tabs.n_pages()).map(|i| Tab::of(&tabs.nth_page(i)))
+    }
+
+    /// Asks for files to open, opening those chosen in tabs.
+    fn open_file(&self) {
+        let win = self.downgrade();
+        gtk::FileDialog::builder()
+            .title("Open File")
+            .build()
+            .open_multiple(Some(self), gio::Cancellable::NONE, move |result| {
+                let Some(win) = win.upgrade() else { return };
+                match result {
+                    Ok(files) => {
+                        win.open_files((files.iter::<gio::File>()).filter_map(Result::ok).collect());
+                    }
+                    Err(err) if !err.matches(gtk::DialogError::Dismissed) => {
+                        win.toast(&format!("Could not open file: {}", err.message()));
+                    }
+                    Err(_) => {}
+                }
+            });
     }
 
     fn open_folder(&self) {
@@ -1260,7 +1286,7 @@ const ACTIONS: &[Action] = &[
         Some("<Control><Shift>n"),
     ),
     ("win.open-folder", Window::open_folder, None),
-    ("win.open-recent", recent::show, None),
+    ("win.open-file", Window::open_file, None),
     (
         "win.launch-terminal",
         Window::launch_terminal,
@@ -1359,6 +1385,30 @@ fn wrap_lines(win: &Window) -> gio::SimpleAction {
     action
 }
 
+/// The window's `open-recent` action, which opens the folder or file whose
+/// URI it is given, as Open Recent offers them.
+fn open_recent(win: &Window) -> gio::SimpleAction {
+    let action = gio::SimpleAction::new("open-recent", Some(glib::VariantTy::STRING));
+    action.connect_activate(glib::clone!(
+        #[weak]
+        win,
+        move |_, uri| {
+            if let Some(uri) = uri.and_then(glib::Variant::str) {
+                recent::open(&win, uri);
+            }
+        }
+    ));
+    action
+}
+
+/// The choices of what to open: a file or a folder.
+fn open_menu() -> gio::Menu {
+    let menu = gio::Menu::new();
+    menu.append_item(&menu_item("_File…", "win.open-file"));
+    menu.append_item(&menu_item("F_older…", "win.open-folder"));
+    menu
+}
+
 /// How text views wrap their lines, if they `wrap`.
 fn wrap_mode(wrap: bool) -> gtk::WrapMode {
     if wrap {
@@ -1381,14 +1431,14 @@ pub fn menu_item(label: &str, action: &str) -> gio::MenuItem {
 /// The main menu, with the shortcut for each item beside it.
 fn main_menu() -> gio::Menu {
     let menu = gio::Menu::new();
-    let sections: [&[(&str, &str)]; 5] = [
-        &[
-            ("New Window", "win.new-window"),
-            ("Open Folder…", "win.open-folder"),
-            ("Open Recent…", "win.open-recent"),
-            ("Open File…", "win.quick-open"),
-            ("Launch Terminal", "win.launch-terminal"),
-        ],
+    let opening = gio::Menu::new();
+    opening.append_item(&menu_item("New Window", "win.new-window"));
+    opening.append_submenu(Some("Open"), &open_menu());
+    opening.append_submenu(Some("Open Recent"), &recent::menu());
+    opening.append_item(&menu_item("Open File…", "win.quick-open"));
+    opening.append_item(&menu_item("Launch Terminal", "win.launch-terminal"));
+    menu.append_section(None, &opening);
+    let sections: [&[(&str, &str)]; 4] = [
         &[
             ("Save", "win.save"),
             ("Save As…", "win.save-as"),

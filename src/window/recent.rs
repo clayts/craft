@@ -1,34 +1,75 @@
-//! Projects opened lately, kept in GTK's list of recently used files, which
-//! a window offers while it has none open, and in a dialog, Open Recent.
+//! Folders and files opened lately, kept in GTK's list of recently used
+//! files, which a window offers while it has nothing open, where each can be
+//! removed from the list, and in a submenu of the main menu, Open Recent.
 
 use std::cell::Cell;
 
 use adw::prelude::*;
 use gtk::{gio, glib};
 
-use crate::ui::display_name;
+use crate::ui::{display_name, menu_on_click};
 use crate::window::Window;
 
-/// The application the list records the projects as opened by.
+/// The application the list records folders and files as opened by.
 const APP: &str = "Craft";
 
 /// The content type of folders.
 const FOLDER: &str = "inode/directory";
 
-/// How many projects a window offers.
+/// How many folders and files a window offers.
 const SHOWN: usize = 8;
 
+/// The window's action opening the folder or file whose URI it is given, as
+/// a project or in a tab.
+pub const OPEN: &str = "win.open-recent";
+
 /// Notes that `folder` was opened as a project.
-pub fn add(folder: &gio::File) {
-    let exec = format!("{} %u", glib::prgname().unwrap_or_default());
-    let data = gtk::RecentData::new(None, None, FOLDER, APP, &exec, &[], false);
-    gtk::RecentManager::default().add_full(&folder.uri(), &data);
+pub fn add_folder(folder: &gio::File) {
+    add(folder, FOLDER);
 }
 
-/// A list of the projects opened lately that are still there, latest first,
-/// which calls `open` with the one chosen and keeps up as others are opened.
+/// Notes that `file` was opened on its own, outside any project.
+pub fn add_file(file: &gio::File) {
+    let name = file.basename();
+    let (kind, _) = gio::content_type_guess(name.as_deref(), None);
+    let mime = gio::content_type_get_mime_type(&kind);
+    add(file, mime.as_deref().unwrap_or("text/plain"));
+}
+
+fn add(file: &gio::File, mime: &str) {
+    let exec = format!("{} %u", glib::prgname().unwrap_or_default());
+    let data = gtk::RecentData::new(None, None, mime, APP, &exec, &[], false);
+    gtk::RecentManager::default().add_full(&file.uri(), &data);
+}
+
+/// Whether the recently opened `uri` is of a folder, not a file.
+pub fn is_folder(uri: &str) -> bool {
+    (gtk::RecentManager::default()
+        .lookup_item(uri)
+        .ok()
+        .flatten())
+    .is_some_and(|info| info.mime_type() == FOLDER)
+}
+
+/// Keeps `update` in step with the folders and files opened lately, until
+/// `owner` is gone.
+fn follow(owner: &impl IsA<glib::Object>, update: impl Fn(&[glib::GString]) + 'static) {
+    let manager = gtk::RecentManager::default();
+    update(&recent(&manager));
+    let changed = manager.connect_changed(move |manager| update(&recent(manager)));
+    let changed = Cell::new(Some(changed));
+    owner.add_weak_ref_notify_local(move || {
+        if let Some(changed) = changed.take() {
+            manager.disconnect(changed);
+        }
+    });
+}
+
+/// A list of the folders and files opened lately that are still there,
+/// latest first, which calls `open` with the URI of the one chosen and keeps
+/// up as others are opened. Each can be removed from it by right-clicking.
 /// It hides while there are none.
-pub fn list(open: impl Fn(gio::File) + 'static) -> gtk::ListBox {
+pub fn list(open: impl Fn(&str) + 'static) -> gtk::ListBox {
     let uris = gtk::StringList::new(&[]);
     let list = gtk::ListBox::builder()
         .selection_mode(gtk::SelectionMode::None)
@@ -41,107 +82,112 @@ pub fn list(open: impl Fn(gio::File) + 'static) -> gtk::ListBox {
         move |_, row| {
             let index = u32::try_from(row.index()).expect("rows are in the list");
             if let Some(uri) = uris.string(index) {
-                open(gio::File::for_uri(&uri));
+                open(&uri);
             }
         }
     ));
-    let manager = gtk::RecentManager::default();
-    let update = glib::clone!(
-        #[weak]
-        list,
-        move |manager: &gtk::RecentManager| {
-            let projects = projects(manager);
-            let projects: Vec<&str> = projects.iter().map(glib::GString::as_str).collect();
-            uris.splice(0, uris.n_items(), &projects);
-            list.set_visible(!projects.is_empty());
-        }
+    let remove = gio::ActionEntry::builder("remove")
+        .parameter_type(Some(glib::VariantTy::STRING))
+        .activate(|_: &gio::SimpleActionGroup, _, uri| {
+            if let Some(uri) = uri.and_then(glib::Variant::str) {
+                // Gone already, if removed elsewhere meanwhile.
+                let _ = gtk::RecentManager::default().remove_item(uri);
+            }
+        })
+        .build();
+    let actions = gio::SimpleActionGroup::new();
+    actions.add_action_entries([remove]);
+    list.insert_action_group("recent", Some(&actions));
+    follow(
+        &list,
+        glib::clone!(
+            #[weak]
+            list,
+            #[weak]
+            uris,
+            move |recent| {
+                let shown: Vec<&str> = recent.iter().map(glib::GString::as_str).collect();
+                uris.splice(0, uris.n_items(), &shown);
+                list.set_visible(!shown.is_empty());
+            }
+        ),
     );
-    update(&manager);
-    let changed = Cell::new(Some(manager.connect_changed(update)));
-    list.connect_destroy(move |_| {
-        if let Some(changed) = changed.take() {
-            manager.disconnect(changed);
-        }
-    });
     list
 }
 
-/// Shows a dialog of the projects opened lately, opening the one chosen as
-/// Open Folder would.
-pub fn show(win: &Window) {
-    let dialog = adw::Dialog::builder()
-        .title("Open Recent")
-        .content_width(440)
-        .build();
-    let list = list(glib::clone!(
-        #[weak]
-        win,
-        #[weak]
-        dialog,
-        move |folder| {
-            dialog.close();
-            win.open_project(&folder);
+/// A menu of the folders and files opened lately, latest first, each
+/// opening as [`OPEN`] does, which keeps up as others are opened.
+pub fn menu() -> gio::Menu {
+    let menu = gio::Menu::new();
+    let weak = menu.downgrade();
+    follow(&menu, move |recent| {
+        let Some(menu) = weak.upgrade() else { return };
+        menu.remove_all();
+        for uri in recent {
+            // Underscores in names would be taken as mnemonics.
+            let label = display_name(&gio::File::for_uri(uri)).replace('_', "__");
+            let item = gio::MenuItem::new(Some(&label), None);
+            item.set_action_and_target_value(Some(OPEN), Some(&uri.to_variant()));
+            menu.append_item(&item);
         }
-    ));
-    let empty = adw::StatusPage::builder()
-        .icon_name("document-open-recent-symbolic")
-        .title("No Recent Folders")
-        .css_classes(["compact"])
-        .build();
-    list.bind_property("visible", &empty, "visible")
-        .invert_boolean()
-        .sync_create()
-        .build();
-    let content = gtk::Box::builder()
-        .orientation(gtk::Orientation::Vertical)
-        .margin_top(6)
-        .margin_bottom(18)
-        .margin_start(18)
-        .margin_end(18)
-        .build();
-    content.append(&list);
-    content.append(&empty);
-    let view = adw::ToolbarView::builder()
-        .content(
-            &gtk::ScrolledWindow::builder()
-                .hscrollbar_policy(gtk::PolicyType::Never)
-                .propagate_natural_height(true)
-                .child(&content)
-                .build(),
-        )
-        .build();
-    view.add_top_bar(&adw::HeaderBar::new());
-    dialog.set_child(Some(&view));
-    dialog.present(Some(win));
-    if let Some(row) = list.row_at_index(0) {
-        row.grab_focus();
-    }
+        if recent.is_empty() {
+            // With an action the window lacks, it cannot be chosen.
+            menu.append(Some("No Recent Items"), Some("win.nothing"));
+        }
+    });
+    menu
 }
 
-/// The URIs of the projects opened lately that are still there, latest first.
-fn projects(manager: &gtk::RecentManager) -> Vec<glib::GString> {
-    let mut projects: Vec<gtk::RecentInfo> = (manager.items().into_iter())
-        .filter(|info| info.mime_type() == FOLDER && info.has_application(APP) && info.exists())
+/// The URIs of the folders and files opened lately that are still there,
+/// latest first.
+fn recent(manager: &gtk::RecentManager) -> Vec<glib::GString> {
+    let mut recent: Vec<gtk::RecentInfo> = (manager.items().into_iter())
+        .filter(|info| info.has_application(APP) && info.exists())
         .collect();
-    projects.sort_by_key(|info| std::cmp::Reverse(info.modified()));
-    (projects.into_iter())
+    recent.sort_by_key(|info| std::cmp::Reverse(info.modified()));
+    (recent.into_iter())
         .take(SHOWN)
         .map(|info| info.uri())
         .collect()
 }
 
-/// A row for the project at `uri`: its name, and where it is.
+/// A row for the folder or file at `uri`: its name, and where it is, with a
+/// menu to remove it from the list.
 fn row(uri: &glib::Object) -> gtk::Widget {
     let uri = (uri.downcast_ref::<gtk::StringObject>())
         .expect("the list holds URIs")
         .string();
-    let folder = gio::File::for_uri(&uri);
+    let file = gio::File::for_uri(&uri);
     let row = adw::ActionRow::builder()
-        .title(display_name(&folder))
-        .subtitle(crate::ui::location(&folder))
+        .title(display_name(&file))
+        .subtitle(crate::ui::location(&file))
         .use_markup(false)
         .activatable(true)
         .build();
-    row.add_prefix(&gtk::Image::from_icon_name("folder-symbolic"));
+    let icon = if is_folder(&uri) {
+        "folder-symbolic"
+    } else {
+        "text-x-generic-symbolic"
+    };
+    row.add_prefix(&gtk::Image::from_icon_name(icon));
+    row.add_controller(menu_on_click(move |_| {
+        let menu = gio::Menu::new();
+        let remove = gio::MenuItem::new(Some("_Remove"), None);
+        remove.set_action_and_target_value(Some("recent.remove"), Some(&uri.to_variant()));
+        menu.append_item(&remove);
+        Some(menu)
+    }));
     row.upcast()
+}
+
+/// Opens the folder or file at `uri` from `win`: a folder as a project, as
+/// Open Folder would, and a file in a tab.
+pub fn open(win: &Window, uri: &str) {
+    let file = gio::File::for_uri(uri);
+    if is_folder(uri) {
+        win.open_project(&file);
+    } else {
+        win.open_files(vec![file]);
+        win.present();
+    }
 }
