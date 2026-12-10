@@ -120,9 +120,9 @@ glib::wrapper! {
 }
 
 /// The colours of the lines added and removed, and of hunks' headers: of
-/// their text, in the light style and the dark, and behind them, if any.
-/// Each has a tag of its own, and one, named with `-unstaged` after, for
-/// lines not staged, faded.
+/// their text, in the light style and the dark, and behind them, if any,
+/// where the configuration does not set them. Each has a tag of its own, and
+/// one, named with `-unstaged` after, for lines not staged, faded.
 const COLORS: [(&str, &str, &str, Option<&str>); 3] = [
     (
         "added",
@@ -188,13 +188,9 @@ impl Diff {
             .transform_to(|_, dark| crate::scheme::for_style(dark))
             .sync_create()
             .build();
-        for (name, _, _, background) in COLORS {
+        for (name, ..) in COLORS {
             for faded in [false, true] {
                 let tag = gtk::TextTag::new(Some(&tag_name(name, faded)));
-                if let Some(background) = background {
-                    let background = gdk::RGBA::parse(background).expect("the colours parse");
-                    tag.set_paragraph_background_rgba(Some(&fade(background, faded)));
-                }
                 if name == "hunk" {
                     // Apart from the hunk before.
                     tag.set_pixels_above_lines(6);
@@ -576,18 +572,26 @@ async fn write(
     Ok(())
 }
 
-/// Colours the text of `buffer`'s lines added and removed, and hunks'
-/// headers, for the `dark` style, or the light, faded where not staged.
+/// Colours `buffer`'s lines added and removed, and hunks' headers, and what
+/// is behind them, for the `dark` style, or the light, as the configuration
+/// sets them, or else as [`COLORS`] does, faded where not staged.
 fn color_tags(buffer: &sourceview::Buffer, dark: bool) {
     let table = buffer.tag_table();
-    for (name, light, dark_color, _) in COLORS {
-        let color = if dark { dark_color } else { light };
-        let Ok(color) = gdk::RGBA::parse(color) else {
-            continue;
+    let set = &crate::config::get().colors;
+    for (name, light, dark_color, background) in COLORS {
+        let (text, behind) = match name {
+            "added" => (&set.diff_added, &set.diff_added_background),
+            "removed" => (&set.diff_removed, &set.diff_removed_background),
+            _ => (&set.diff_hunk, &None),
         };
+        let own = if dark { dark_color } else { light };
+        let text = crate::config::color(text.as_ref(), dark).or_else(|| gdk::RGBA::parse(own).ok());
+        let behind = crate::config::color(behind.as_ref(), dark)
+            .or_else(|| background.and_then(|color| gdk::RGBA::parse(color).ok()));
         for faded in [false, true] {
             if let Some(tag) = table.lookup(&tag_name(name, faded)) {
-                tag.set_foreground_rgba(Some(&fade(color, faded)));
+                tag.set_foreground_rgba(text.map(|color| fade(color, faded)).as_ref());
+                tag.set_paragraph_background_rgba(behind.map(|color| fade(color, faded)).as_ref());
             }
         }
     }

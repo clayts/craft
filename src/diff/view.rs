@@ -51,8 +51,9 @@ const GAP: f32 = 12.0;
 
 impl View {
     /// Draws, in buffer coordinates, a faint rule from the end of each
-    /// header showing, tagged `hunk` or `hunk-unstaged`, across to the right, through its
-    /// middle.
+    /// header showing, tagged `hunk` or `hunk-unstaged`, across to the
+    /// right, through its middle, in the colour the configuration sets, or
+    /// else the text's.
     #[expect(clippy::cast_precision_loss, reason = "pixels fit")]
     fn draw_rules(&self, snapshot: &gtk::Snapshot) {
         let buffer = self.buffer();
@@ -64,8 +65,13 @@ impl View {
         let visible = self.visible_rect();
         let bottom = visible.y() + visible.height();
         let right = (visible.x() + visible.width()) as f32 - GAP;
-        let mut color = self.color();
-        color.set_alpha(color.alpha() * 0.15);
+        let dark = adw::StyleManager::default().is_dark();
+        let color = crate::config::color(crate::config::get().colors.diff_rule.as_ref(), dark)
+            .unwrap_or_else(|| {
+                let mut color = self.color();
+                color.set_alpha(color.alpha() * 0.15);
+                color
+            });
         let (mut line, _) = self.line_at_y(visible.y());
         loop {
             let (top, _) = self.line_yrange(&line);

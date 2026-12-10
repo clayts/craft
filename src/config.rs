@@ -64,6 +64,10 @@ pub struct Config {
     /// scheme's.
     #[serde(default)]
     pub underlines: Underlines,
+    /// Craft's own colours, those Adwaita does not give, in place of
+    /// Craft's.
+    #[serde(default)]
+    pub colors: Colors,
     /// The theme, in place of Craft's own, to be read as one.
     pub theme: Option<Box<RawValue>>,
     /// Themes over the general one for languages, by their LSP or
@@ -108,6 +112,42 @@ pub struct Underlines {
     pub warning: Option<Shaded<Color>>,
     pub information: Option<Shaded<Color>>,
     pub hint: Option<Shaded<Color>>,
+}
+
+/// Craft's own colours, in light and dark, where set: each in place of one
+/// that Craft otherwise picks or makes from Adwaita's.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Colors {
+    /// The text of lines added, in a diff.
+    pub diff_added: Option<Shaded<Color>>,
+    /// Behind lines added, in a diff.
+    pub diff_added_background: Option<Shaded<Color>>,
+    /// The text of lines removed, in a diff.
+    pub diff_removed: Option<Shaded<Color>>,
+    /// Behind lines removed, in a diff.
+    pub diff_removed_background: Option<Shaded<Color>>,
+    /// The text of hunks' headers, in a diff.
+    pub diff_hunk: Option<Shaded<Color>>,
+    /// The rule after each hunk's header, in a diff.
+    pub diff_rule: Option<Shaded<Color>>,
+    /// The tint over hovers and the completion popup.
+    pub hover: Option<Shaded<Color>>,
+    /// Behind the selected match of an editor being searched.
+    pub search_selection: Option<Shaded<Color>>,
+    /// The cursor's line and character, in an editor's corner.
+    pub cursor_position: Option<Shaded<Color>>,
+    /// Behind the cursor's line and character.
+    pub cursor_position_background: Option<Shaded<Color>>,
+    /// The stripes across the banner saying that a file has changed.
+    pub changed_stripes: Option<Shaded<Color>>,
+    /// The count of errors, on the colour of errors.
+    pub error_count: Option<Shaded<Color>>,
+}
+
+/// The colour `set` gives for the dark style, or else the light one, if any.
+pub fn color(set: Option<&Shaded<Color>>, dark: bool) -> Option<gdk::RGBA> {
+    set.and_then(|set| set.get(dark)).map(|&Color(color)| color)
 }
 
 /// A setting given once for light and dark styles alike, or for each, as
@@ -189,7 +229,7 @@ fn read(path: &Path) -> Result<Config, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Color, Config, Shaded, section};
+    use super::{Color, Config, Shaded, color, section};
     use gtk::gdk;
 
     fn parse(json: &str) -> Result<Config, String> {
@@ -320,6 +360,26 @@ mod tests {
     }
 
     #[test]
+    fn reads_own_colours() {
+        let colors = parse(
+            r#"{
+                "colors": {
+                    "diff_added": { "light": "green", "dark": "lime" },
+                    "hover": "rgba(0, 0, 0, 0.1)"
+                }
+            }"#,
+        )
+        .unwrap()
+        .colors;
+        let rgba = |color| gdk::RGBA::parse(color).ok();
+        assert_eq!(color(colors.diff_added.as_ref(), false), rgba("green"));
+        assert_eq!(color(colors.diff_added.as_ref(), true), rgba("lime"));
+        assert_eq!(color(colors.hover.as_ref(), true), rgba("rgba(0,0,0,0.1)"));
+        assert_eq!(color(colors.diff_removed.as_ref(), true), None);
+        assert_eq!(parse("{}").unwrap().colors.diff_rule, None);
+    }
+
+    #[test]
     fn mistakes_are_explained() {
         assert!(
             parse(r#"{ "drak": true }"#)
@@ -334,5 +394,8 @@ mod tests {
             error(r#"{ "underlines": { "error": "rouge" } }"#).contains("“rouge” is not a color")
         );
         assert!(error(r#"{ "underlines": { "eror": "red" } }"#).contains("unknown field `eror`"));
+        assert!(
+            error(r#"{ "colors": { "diff_add": "red" } }"#).contains("unknown field `diff_add`")
+        );
     }
 }

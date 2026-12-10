@@ -1,18 +1,21 @@
+/* Colours named craft_ are Craft's own, which src/scheme.rs names as the
+   configuration sets them, or else as it makes them from Adwaita's. */
+
 /* An editor being searched shows its selection, the selected match, as when
    it has the focus, so that it stands out while the find bar has the focus. */
 textview.searched > text > selection {
-  background-color: alpha(@accent_bg_color, 0.3);
+  background-color: @craft_search_selection;
 }
 
-/* Hovers, their arrows included, are grey: a quarter of their text's
-   colour over their own, in light and dark style alike, with a popover's
+/* Hovers, their arrows included, are grey, unless configured otherwise: a
+   quarter of their text's colour over their own, in light and dark style alike, with a popover's
    shadow. Their text is a few pixels within, on their own colour, rounded to
    fit, and scrolls to its edges, where shadows show that there is more,
    rounded as it is, so that they do not darken the grey at its corners. */
 popover.hover > contents,
 popover.hover > arrow {
   background-color: @popover_bg_color;
-  background-image: linear-gradient(alpha(currentColor, 0.25), alpha(currentColor, 0.25));
+  background-image: linear-gradient(@craft_hover, @craft_hover);
 }
 
 popover.hover > contents {
@@ -112,7 +115,7 @@ GtkSourceAssistant.completion {
   border-radius: 13px;
   color: @popover_fg_color;
   background-color: @popover_bg_color;
-  background-image: linear-gradient(alpha(currentColor, 0.25), alpha(currentColor, 0.25));
+  background-image: linear-gradient(@craft_hover, @craft_hover);
 }
 
 GtkSourceAssistant.completion > contents > widget > box {
@@ -194,7 +197,7 @@ banner.changed > revealer > widget {
   color: @warning_fg_color;
   background-color: @warning_bg_color;
   background-image: repeating-linear-gradient(-45deg,
-    alpha(black, 0.12) 0px, alpha(black, 0.12) 10px,
+    @craft_changed_stripes 0px, @craft_changed_stripes 10px,
     transparent 10px, transparent 20px);
 }
 
@@ -216,6 +219,6 @@ headerbar.toggles > windowhandle > box {
   font-feature-settings: "tnum";
   padding: 1px 5px;
   border-radius: 5px;
-  color: alpha(@view_fg_color, 0.55);
-  background-color: alpha(@view_bg_color, 0.8);
+  color: @craft_cursor_position;
+  background-color: @craft_cursor_position_background;
 }

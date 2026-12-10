@@ -1,6 +1,8 @@
 //! The colour scheme that editors show text in, as the configuration names
 //! it, in light and dark styles, and the colours that underline what servers
-//! find wrong: as the configuration says, or else as the scheme does.
+//! find wrong: as the configuration says, or else as the scheme does; and
+//! Craft's own colours for style sheets, as the configuration says, or else
+//! as Craft makes them from Adwaita's.
 
 use std::fmt::Write;
 
@@ -112,8 +114,9 @@ impl Underlines {
 
     /// Named colours for style sheets: `problem_error`, `problem_warning`,
     /// `problem_information` and `problem_hint`, and `problem_error_text`
-    /// for text on the colour of errors.
-    fn css(&self) -> String {
+    /// for text on the colour of errors, `text` if set, or else one that
+    /// shows clearly on it.
+    fn css(&self, text: Option<gdk::RGBA>) -> String {
         let mut css = String::new();
         let mut define = |name: &str, color: gdk::RGBA| {
             let _ = writeln!(css, "@define-color problem_{name} {};", color.to_str());
@@ -122,7 +125,7 @@ impl Underlines {
         define("warning", self.warning);
         define("information", self.information);
         define("hint", self.hint);
-        define("error_text", text_on(self.error));
+        define("error_text", text.unwrap_or_else(|| text_on(self.error)));
         css
     }
 
@@ -137,13 +140,64 @@ impl Underlines {
     }
 }
 
+/// Where the configuration sets one of Craft's own colours.
+type Setting = fn(&config::Colors) -> Option<&Shaded<Color>>;
+
+/// Craft's own colours that `style.css` names, as `craft_` and the setting's
+/// name, each with what Craft makes it of where the configuration does not
+/// set it.
+const OWN: [(&str, Setting, &str); 5] = [
+    (
+        "hover",
+        |set| set.hover.as_ref(),
+        "alpha(@popover_fg_color, 0.25)",
+    ),
+    (
+        "search_selection",
+        |set| set.search_selection.as_ref(),
+        "alpha(@accent_bg_color, 0.3)",
+    ),
+    (
+        "cursor_position",
+        |set| set.cursor_position.as_ref(),
+        "alpha(@view_fg_color, 0.55)",
+    ),
+    (
+        "cursor_position_background",
+        |set| set.cursor_position_background.as_ref(),
+        "alpha(@view_bg_color, 0.8)",
+    ),
+    (
+        "changed_stripes",
+        |set| set.changed_stripes.as_ref(),
+        "alpha(black, 0.12)",
+    ),
+];
+
+/// Named colours for style sheets, for the `dark` style or the light: each
+/// of [`OWN`], as `set` gives it, or else as Craft makes it.
+fn own_css(set: &config::Colors, dark: bool) -> String {
+    let mut css = String::new();
+    for (name, setting, own) in OWN {
+        let color = config::color(setting(set), dark).map(|color| color.to_str());
+        let color = color.as_deref().unwrap_or(own);
+        let _ = writeln!(css, "@define-color craft_{name} {color};");
+    }
+    css
+}
+
 /// Has `display`'s widgets show problems in the colours that underline them,
-/// in light and dark styles, as `style.css` asks with the colours
-/// [`Underlines::css`] names.
+/// and Craft's own colours as the configuration sets them, in light and dark
+/// styles, as `style.css` asks with the colours [`Underlines::css`] and
+/// [`own_css`] name.
 pub fn provide_colors(display: &gdk::Display) {
     let provider = gtk::CssProvider::new();
     let load = move |provider: &gtk::CssProvider| {
-        provider.load_from_string(&Underlines::current().css());
+        let set = &config::get().colors;
+        let dark = adw::StyleManager::default().is_dark();
+        let text = config::color(set.error_count.as_ref(), dark);
+        let css = Underlines::current().css(text) + &own_css(set, dark);
+        provider.load_from_string(&css);
     };
     load(&provider);
     gtk::style_context_add_provider_for_display(
@@ -199,6 +253,49 @@ fn color(scheme: &sourceview::StyleScheme, id: &str) -> Option<gdk::RGBA> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn own_colours_are_set_or_craft_s() {
+        let set: config::Colors =
+            serde_json::from_str(r#"{ "hover": { "dark": "red" } }"#).unwrap();
+        let light = own_css(&set, false);
+        assert!(light.contains("@define-color craft_hover alpha(@popover_fg_color, 0.25);"));
+        let dark = own_css(&set, true);
+        assert!(dark.contains("@define-color craft_hover rgb(255,0,0);"));
+        assert!(dark.contains("@define-color craft_changed_stripes alpha(black, 0.12);"));
+        // Each, set, is in the style sheet, and each there is set.
+        let style = include_str!("style.css");
+        for (name, _, _) in OWN {
+            assert!(style.contains(&format!("@craft_{name}")), "{name}");
+        }
+        for used in style.split("@craft_").skip(1) {
+            let name = used
+                .split(|c: char| !c.is_alphanumeric() && c != '_')
+                .next();
+            assert!(OWN.iter().any(|&(own, _, _)| Some(own) == name), "{name:?}");
+        }
+    }
+
+    #[test]
+    fn style_sheet_parses_with_own_colours() {
+        with_gtk(style_sheet_parses);
+    }
+
+    fn style_sheet_parses() {
+        let set: config::Colors =
+            serde_json::from_str(r#"{ "hover": { "dark": "red" } }"#).unwrap();
+        for dark in [false, true] {
+            let provider = gtk::CssProvider::new();
+            let errors = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+            provider.connect_parsing_error({
+                let errors = errors.clone();
+                move |_, _, error| errors.borrow_mut().push(error.to_string())
+            });
+            let css = own_css(&set, dark) + include_str!("style.css");
+            provider.load_from_string(&css);
+            assert_eq!(*errors.borrow(), Vec::<String>::new());
+        }
+    }
 
     #[test]
     fn text_shows_on_problems_colours() {

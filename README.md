@@ -132,6 +132,10 @@ optional:
   "underlines": {
     "error": "#e01b24",
     "warning": { "light": "#c64600", "dark": "#f8e45c" }
+  },
+  "colors": {
+    "diff_added": { "light": "#26a269", "dark": "#8ff0a4" },
+    "hover": "rgba(0, 0, 0, 0.1)"
   }
 }
 ```
@@ -177,6 +181,25 @@ optional:
   it, or `light` and `dark` ones, either of which may be left out. Errors and
   warnings otherwise take their colours from the scheme's own, if it has any.
   Problems' icons and the count of errors take the same colours.
+- `colors` gives Craft's own colours, those that Adwaita does not, each as a
+  colour, as CSS writes it, or `light` and `dark` ones, either of which may be
+  left out, in place of Craft's:
+  - `diff_added` and `diff_removed`, the text of lines added and removed in a
+    diff, green and red, and `diff_added_background` and
+    `diff_removed_background`, behind them, faintly green and red;
+  - `diff_hunk`, the text of hunks' headers in a diff, grey, and `diff_rule`,
+    the rule after each, faintly the text's colour;
+  - `hover`, the tint over hovers and the completion popup, a quarter of their
+    text's colour;
+  - `search_selection`, behind the selected match in an editor being searched,
+    faintly the accent colour;
+  - `cursor_position`, the cursor's line and character in an editor's corner,
+    faintly the text's colour, and `cursor_position_background`, behind it,
+    mostly the editor's own;
+  - `changed_stripes`, the stripes across the banner saying that a file has
+    changed, faintly black;
+  - `error_count`, the count of errors on the colour of errors, black or
+    white, whichever shows the more clearly.
 
 ## Licence
 
