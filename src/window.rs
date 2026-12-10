@@ -719,10 +719,13 @@ impl Window {
         }
     }
 
+    /// Closes the selected tab, or the window, asking first about unsaved
+    /// changes, if it is the last tab or there are none.
     fn close_tab(&self) {
         let tabs = &self.imp().tabs;
-        if let Some(page) = tabs.selected_page() {
-            tabs.close_page(&page);
+        match tabs.selected_page() {
+            Some(page) if tabs.n_pages() > 1 => tabs.close_page(&page),
+            _ => self.close(),
         }
     }
 
@@ -820,9 +823,7 @@ impl Window {
         let imp = self.imp();
         let has_tabs = imp.tabs.n_pages() > 0;
         let has_project = imp.project.borrow().is_some();
-        for action in ["win.save-all", "win.close-tab"] {
-            self.action_set_enabled(action, has_tabs);
-        }
+        self.action_set_enabled("win.save-all", has_tabs);
         self.update_actions();
         self.action_set_enabled("win.find-in-project", has_project);
         self.action_set_enabled("win.quick-open", has_project);
