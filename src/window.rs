@@ -1399,14 +1399,6 @@ fn open_recent(win: &Window) -> gio::SimpleAction {
     action
 }
 
-/// The choices of what to open: a file or a folder.
-fn open_menu() -> gio::Menu {
-    let menu = gio::Menu::new();
-    menu.append_item(&menu_item("_File…", "win.open-file"));
-    menu.append_item(&menu_item("F_older…", "win.open-folder"));
-    menu
-}
-
 /// How text views wrap their lines, if they `wrap`.
 fn wrap_mode(wrap: bool) -> gtk::WrapMode {
     if wrap {
@@ -1431,9 +1423,10 @@ fn main_menu() -> gio::Menu {
     let menu = gio::Menu::new();
     let opening = gio::Menu::new();
     opening.append_item(&menu_item("New Window", "win.new-window"));
-    opening.append_submenu(Some("Open"), &open_menu());
+    opening.append_item(&menu_item("Open File…", "win.open-file"));
+    opening.append_item(&menu_item("Open Folder…", "win.open-folder"));
     opening.append_submenu(Some("Open Recent"), &recent::menu());
-    opening.append_item(&menu_item("Open File…", "win.quick-open"));
+    opening.append_item(&menu_item("Go to File…", "win.quick-open"));
     opening.append_item(&menu_item("Launch Terminal", "win.launch-terminal"));
     menu.append_section(None, &opening);
     let sections: [&[(&str, &str)]; 4] = [

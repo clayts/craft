@@ -47,7 +47,7 @@ pub fn show(win: &Window) {
     let view = adw::ToolbarView::builder().content(&content).build();
     view.add_top_bar(&bar);
     let dialog = adw::Dialog::builder()
-        .title("Open File")
+        .title("Go to File")
         .content_width(560)
         .content_height(460)
         .child(&view)
