@@ -144,8 +144,8 @@ const COLORS: [(&str, &str, &str, Option<&str>); 3] = [
 /// are, in the text's colour.
 const CONTEXT: &str = "context";
 
-/// How opaque what is not staged is, as the git page's list has it too.
-const FADED: f32 = 0.35;
+/// How opaque what is not staged is, as a dimmed label is in Adwaita.
+const FADED: f32 = 0.55;
 
 /// The name of the tag for lines of `name`, faded if `faded`.
 fn tag_name(name: &str, faded: bool) -> String {

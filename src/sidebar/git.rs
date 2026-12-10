@@ -1568,9 +1568,9 @@ fn bind(item: &gtk::ListItem) {
     removed.set_visible(count.removed > 0);
     // What is not staged is faded.
     if *section == Section::Changes {
-        content.add_css_class("unstaged");
+        content.add_css_class("dim-label");
     } else {
-        content.remove_css_class("unstaged");
+        content.remove_css_class("dim-label");
     }
 }
 
