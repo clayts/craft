@@ -43,19 +43,8 @@ Each folder opens as a project in a window of its own, and files as tabs in the
 last folder's window, or else in a new one.
 
 Language servers are found on the `PATH`, as direnv sets it for the project if
-it has an `.envrc`, so they can come from its development shell. The servers
-Craft looks for, and each language's identifier, are listed in
-[`src/lsp/mod.rs`](src/lsp/mod.rs). Beside a language's server, Craft runs its
-linters, where they are found: rumdl for Markdown, Ruff for Python, Biome for
-JavaScript, TypeScript, JSON and CSS, and TFLint for Terraform. What they find
-wrong is underlined, with their fixes among the code actions, but for what the
-language's server finds too, such as syntax errors, which they leave to it
-while it runs. They format files that the language's server does not, as rumdl
-does Markdown and Ruff Python, once it is known not to. A linter not found is
-no error. Other linters are run by servers:
-rust-analyzer runs clippy, bash-language-server ShellCheck, clangd clang-tidy,
-and ruby-lsp RuboCop, where they are installed. Spell checking uses the
-dictionaries Enchant finds, such as Hunspell's. Launch Terminal opens
+it has an `.envrc`, so they can come from its development shell. Spell checking
+uses the dictionaries Enchant finds, such as Hunspell's. Launch Terminal opens
 `xdg-terminal-exec`, if it is installed, or else the first common terminal
 found.
 
@@ -106,6 +95,93 @@ Shortcuts that no menu shows:
 | Ctrl+/                            | Comment or uncomment     |
 | Ctrl+G, Ctrl+Shift+G              | Next, previous match     |
 | Ctrl+C, Ctrl+X, with no selection | Copy, cut the line       |
+
+## Languages
+
+Craft highlights every language GtkSourceView knows. For those below, it runs
+the language's server, the first of those listed that it finds, and beside it
+the language's linters, where they are found. Each language's identifier, by
+which the configuration names it, is in [`src/lsp/mod.rs`](src/lsp/mod.rs).
+
+| Language                          | Server                               | Linters                       |
+| --------------------------------- | ------------------------------------ | ----------------------------- |
+| Rust                              | rust-analyzer                        | clippy, run by the server     |
+| C, C++, Objective-C, CUDA, OpenCL | clangd                               | clang-tidy, run by the server |
+| Go                                | gopls                                |                               |
+| Python                            | basedpyright, pyright or pylsp       | Ruff                          |
+| JavaScript, TypeScript, JSX, TSX  | typescript-language-server           | Biome                         |
+| JSON                              | vscode-json-language-server          | Biome                         |
+| CSS                               | vscode-css-language-server           | Biome                         |
+| SCSS, Less                        | vscode-css-language-server           |                               |
+| HTML                              | vscode-html-language-server          |                               |
+| Markdown                          | Marksman                             | rumdl                         |
+| Shell                             | bash-language-server                 | ShellCheck, run by the server |
+| Ruby, ERB                         | ruby-lsp or Solargraph               | RuboCop, run by ruby-lsp      |
+| Terraform                         | terraform-ls                         | TFLint                        |
+| Nix                               | nixd or nil                          |                               |
+| Zig                               | zls                                  |                               |
+| Lua                               | lua-language-server                  |                               |
+| TOML                              | Taplo                                |                               |
+| YAML                              | yaml-language-server                 |                               |
+| Java                              | Eclipse JDT LS                       |                               |
+| C#                                | OmniSharp or csharp-ls               |                               |
+| Kotlin                            | kotlin-language-server               |                               |
+| Swift                             | SourceKit-LSP                        |                               |
+| PHP                               | Phpactor or Intelephense             |                               |
+| Haskell, Literate Haskell         | haskell-language-server              |                               |
+| OCaml, Reason                     | ocamllsp                             |                               |
+| Dart                              | the Dart SDK's                       |                               |
+| Dockerfile                        | docker-langserver                    |                               |
+| CMake                             | neocmakelsp or cmake-language-server |                               |
+| Meson                             | mesonlsp                             |                               |
+| LaTeX, BibTeX                     | TexLab                               |                               |
+| XML, XSLT, DTD, DocBook, Mallard  | LemMinX                              |                               |
+| Vala                              | vala-language-server                 |                               |
+| Ada                               | ada_language_server                  |                               |
+| Astro                             | astro-ls                             |                               |
+| Makefile, Automake, M4            | autotools-language-server            |                               |
+| AWK                               | awk-language-server                  |                               |
+| Blueprint                         | blueprint-compiler                   |                               |
+| Common Lisp                       | cl-lsp                               |                               |
+| D                                 | serve-d                              |                               |
+| Django templates                  | djlsp                                |                               |
+| Elixir                            | ElixirLS, Lexical or Next LS         |                               |
+| Erlang                            | ELP or erlang_ls                     |                               |
+| F#                                | FsAutoComplete                       |                               |
+| Fish                              | fish-lsp                             |                               |
+| Forth                             | forth-lsp                            |                               |
+| Fortran                           | fortls                               |                               |
+| Graphviz                          | dot-language-server                  |                               |
+| GLSL                              | glsl_analyzer or glslls              |                               |
+| Groovy, Gradle                    | groovy-language-server               |                               |
+| Julia                             | LanguageServer.jl                    |                               |
+| Lean                              | Lake or Lean's                       |                               |
+| MATLAB                            | matlab-language-server               |                               |
+| Pascal                            | pasls                                |                               |
+| Perl                              | Perl Navigator                       |                               |
+| Prolog                            | SWI-Prolog's lsp_server              |                               |
+| Protocol Buffers                  | protols or Buf                       |                               |
+| Puppet                            | puppet-languageserver                |                               |
+| R                                 | the languageserver package           |                               |
+| reStructuredText                  | Esbonio                              |                               |
+| RPM spec                          | rpm_lsp_server                       |                               |
+| Scala                             | Metals                               |                               |
+| Solidity                          | the Nomic Foundation's or solc       |                               |
+| SQL                               | sqls or sql-language-server          |                               |
+| Standard ML                       | Millet                               |                               |
+| Verilog, SystemVerilog            | Verible or svls                      |                               |
+| VHDL                              | vhdl_ls                              |                               |
+| Tcl                               | tclsp                                |                               |
+| Twig                              | Twiggy                               |                               |
+| YARA                              | yls                                  |                               |
+
+What linters find wrong is underlined, as what servers find is, with their
+fixes among the code actions. Where underlines overlap, the worst shows: an
+error over a warning, a warning over information, and information over a hint,
+as each server says of what it finds. Linters format files that the language's
+server does not, as rumdl does Markdown, Ruff Python, and Biome JSON and CSS,
+once it is known not to. A linter not found is no error. Linters run by a server
+are run where they are installed, and clippy as Craft sets rust-analyzer to.
 
 ## Configuration
 

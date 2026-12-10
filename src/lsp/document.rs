@@ -47,6 +47,15 @@ const MAX_EDITS: usize = 1024;
 /// time the server publishes them.
 const MAX_UNDERLINED: usize = 2000;
 
+/// How bad diagnostics are, the least first, as their underlines rank: as a
+/// text can show one underline at a place, the worst shows.
+const SEVERITIES: [DiagnosticSeverity; 4] = [
+    DiagnosticSeverity::HINT,
+    DiagnosticSeverity::INFORMATION,
+    DiagnosticSeverity::WARNING,
+    DiagnosticSeverity::ERROR,
+];
+
 pub struct Document {
     client: Rc<Client>,
     /// Whether the client is a linter's, which only finds what is wrong,
@@ -75,9 +84,15 @@ pub struct Document {
     /// for, with the version each made, to carry its later diagnostics
     /// forward.
     edits: RefCell<VecDeque<(i32, Shift)>>,
-    /// What the server finds wrong, each as it said, with its underline,
-    /// which follows edits.
+    /// What the server finds wrong, each as it said, with a tag marking
+    /// where, which follows edits.
     diagnostics: RefCell<Vec<(gtk::TextTag, Diagnostic)>>,
+    /// The underlines of what the server finds wrong, one for each of
+    /// [`SEVERITIES`], ranked as they are.
+    underlines: [gtk::TextTag; 4],
+    /// The server's capabilities for the document, as they were when last
+    /// looked at, with the client's count of their changes then.
+    capabilities: RefCell<Option<(u64, Rc<ServerCapabilities>)>>,
 }
 
 /// What a server says of something in a file.
@@ -180,6 +195,8 @@ impl Document {
                 unsent: Cell::new(false),
                 edits: RefCell::default(),
                 diagnostics: RefCell::default(),
+                underlines: underline_tags(&buffer.tag_table()),
+                capabilities: RefCell::default(),
             }
         });
         if !lints {
@@ -195,6 +212,24 @@ impl Document {
 
     pub(super) fn client(&self) -> &Rc<Client> {
         &self.client
+    }
+
+    /// The server's capabilities for the document, while it is running:
+    /// those it started with, and those it has since registered for it.
+    pub(super) fn capabilities(&self) -> Option<Rc<ServerCapabilities>> {
+        let generation = self.client.generation();
+        if let Some((seen, capabilities)) = &*self.capabilities.borrow()
+            && *seen == generation
+        {
+            return Some(Rc::clone(capabilities));
+        }
+        let capabilities = self.client.capabilities_for(self.language, &self.uri);
+        (self.capabilities).replace(
+            capabilities
+                .clone()
+                .map(|capabilities| (generation, capabilities)),
+        );
+        capabilities
     }
 
     pub fn uri(&self) -> &Uri {
@@ -217,14 +252,6 @@ impl Document {
     /// Whether the server it is with is a linter.
     pub fn lints(&self) -> bool {
         self.lints
-    }
-
-    /// Whether, for a linter's document, the file's server is there to find
-    /// what the linter finds too: running, or starting.
-    pub(super) fn is_served(&self) -> bool {
-        self.lints
-            && (self.editor().and_then(|editor| editor.document()))
-                .is_some_and(|document| !document.client.is_stopped())
     }
 
     /// Whether the server is yet to say what it does: starting, or starting
@@ -304,7 +331,7 @@ impl Document {
     /// Whether the server wants to hear of saves, and if so, whether with the
     /// text.
     fn save_options(&self) -> Option<bool> {
-        let capabilities = self.client.capabilities()?;
+        let capabilities = self.capabilities()?;
         match capabilities.text_document_sync.as_ref()? {
             TextDocumentSyncCapability::Options(TextDocumentSyncOptions {
                 save: Some(save),
@@ -320,7 +347,7 @@ impl Document {
     }
 
     fn sync_kind(&self) -> Option<TextDocumentSyncKind> {
-        let capabilities = self.client.capabilities()?;
+        let capabilities = self.capabilities()?;
         match capabilities.text_document_sync.as_ref()? {
             TextDocumentSyncCapability::Kind(kind) => Some(*kind),
             TextDocumentSyncCapability::Options(options) => options.change,
@@ -439,7 +466,6 @@ impl Document {
         let mut cursor = Cursor::new(self.buffer.upcast_ref(), self.client.encoding());
         let table = self.buffer.tag_table();
         let mut shown = self.diagnostics.borrow_mut();
-        let underlines = Underlines::current();
         for diagnostic in diagnostics {
             let range = shifts.iter().fold(diagnostic.range, |range, shift| {
                 Range::new(shift.apply(range.start), shift.apply(range.end))
@@ -454,13 +480,37 @@ impl Document {
                     start.backward_char();
                 }
             }
-            let tag = gtk::TextTag::builder()
-                .underline(pango::Underline::Error)
-                .underline_rgba(&underlines.of(severity(&diagnostic)))
-                .build();
+            let tag = gtk::TextTag::new(None);
             table.add(&tag);
             self.buffer.apply_tag(&tag, &start, &end);
+            let underline = &self.underlines[rank(severity(&diagnostic))];
+            self.buffer.apply_tag(underline, &start, &end);
             shown.push((tag, diagnostic));
+        }
+        drop(shown);
+        self.rank_underlines();
+    }
+
+    /// Ranks the underlines of the file's server and linters by how bad what
+    /// they underline is, over the other tags, so that where several
+    /// overlap, the worst shows, whichever found it.
+    fn rank_underlines(&self) {
+        let documents = (self.editor()).map_or_else(Vec::new, |editor| editor.documents());
+        let mut underlines: Vec<&[gtk::TextTag; 4]> = documents
+            .iter()
+            .map(|document| &document.underlines)
+            .collect();
+        if !documents
+            .iter()
+            .any(|document| std::ptr::eq(Rc::as_ptr(document), self))
+        {
+            underlines.push(&self.underlines);
+        }
+        let top = self.buffer.tag_table().size() - 1;
+        for rank in 0..SEVERITIES.len() {
+            for tags in &underlines {
+                tags[rank].set_priority(top);
+            }
         }
     }
 
@@ -468,10 +518,7 @@ impl Document {
     /// style has turned light or dark.
     fn restyle(&self) {
         self.highlighter.restyle(self);
-        let underlines = Underlines::current();
-        for (tag, diagnostic) in self.diagnostics.borrow().iter() {
-            tag.set_underline_rgba(Some(&underlines.of(severity(diagnostic))));
-        }
+        color_underlines(&self.underlines);
     }
 
     fn clear_diagnostics(&self) {
@@ -481,26 +528,31 @@ impl Document {
         for (tag, ..) in self.diagnostics.take().into_iter().rev() {
             table.remove(&tag);
         }
+        let (start, end) = self.buffer.bounds();
+        for underline in &self.underlines {
+            self.buffer.remove_tag(underline, &start, &end);
+        }
     }
 
-    /// Ranks `tag` below the diagnostics' tags, its server's and its
-    /// linters', so that their underlines show over any of its own.
+    /// Ranks `tag` below the diagnostics' underlines, its server's and its
+    /// linters', so that they show over any underline of its own.
     pub(super) fn rank_below_diagnostics(&self, tag: &gtk::TextTag) {
         let documents = (self.editor()).map_or_else(Vec::new, |editor| editor.documents());
         let lowest = (documents.iter())
-            .filter_map(|document| document.lowest_diagnostic())
-            .chain(self.lowest_diagnostic())
+            .map(|document| document.lowest_underline())
+            .chain([self.lowest_underline()])
             .min();
         if let Some(lowest) = lowest {
             tag.set_priority(lowest);
         }
     }
 
-    /// The priority of the lowest of the diagnostics' tags, if any.
-    fn lowest_diagnostic(&self) -> Option<i32> {
-        (self.diagnostics.borrow().iter())
-            .map(|(tag, ..)| tag.priority())
+    /// The priority of the lowest of the underlines.
+    fn lowest_underline(&self) -> i32 {
+        (self.underlines.iter())
+            .map(gtk::prelude::TextTagExt::priority)
             .min()
+            .unwrap_or_default()
     }
 
     /// How bad each of the diagnostics at `iter` is, and its message.
@@ -570,6 +622,13 @@ impl Document {
         end: &gtk::TextIter,
     ) -> impl Future<Output = Vec<Action>> + use<> {
         let offers = self.offers_code_actions();
+        let resolves = self.capabilities().is_some_and(|capabilities| {
+            matches!(
+                &capabilities.code_action_provider,
+                Some(CodeActionProviderCapability::Options(options))
+                    if options.resolve_provider == Some(true)
+            )
+        });
         // With what it found wrong there, which its fixes are for.
         let found: Vec<Diagnostic> = (self.diagnostics.borrow().iter())
             .filter(|(tag, _)| touches(tag, start, end))
@@ -582,7 +641,7 @@ impl Document {
             if !offers {
                 return Vec::new();
             }
-            actions::request(client, document, range, found).await
+            actions::request(client, document, range, found, resolves).await
         }
     }
 
@@ -655,7 +714,7 @@ impl Document {
         let request = self.position_request(iter, |capabilities| {
             on(capabilities.rename_provider.as_ref())
         });
-        let prepares = self.client.capabilities().is_some_and(|capabilities| {
+        let prepares = self.capabilities().is_some_and(|capabilities| {
             matches!(
                 &capabilities.rename_provider,
                 Some(OneOf::Right(options)) if options.prepare_provider == Some(true)
@@ -756,7 +815,7 @@ impl Document {
     /// Whether typing `c` asks for signature help, as the server says, or
     /// asks again, if `showing` already.
     pub fn is_signature_trigger(&self, c: char, showing: bool) -> bool {
-        self.client.capabilities().is_some_and(|capabilities| {
+        self.capabilities().is_some_and(|capabilities| {
             (capabilities.signature_help_provider.as_ref()).is_some_and(|options| {
                 is_trigger(options.trigger_characters.as_ref(), c)
                     || (showing && is_trigger(options.retrigger_characters.as_ref(), c))
@@ -794,7 +853,7 @@ impl Document {
 
     /// Whether typing `c` starts completion, as the server says.
     pub(super) fn is_completion_trigger(&self, c: char) -> bool {
-        self.client.capabilities().is_some_and(|capabilities| {
+        self.capabilities().is_some_and(|capabilities| {
             (capabilities.completion_provider.as_ref())
                 .is_some_and(|options| is_trigger(options.trigger_characters.as_ref(), c))
         })
@@ -838,8 +897,7 @@ impl Document {
         })
     }
 
-    /// Whether the server finds where things are defined, with
-    /// [`definition`](Self::definition).
+    /// Whether the server formats the file, with [`format`](Self::format).
     pub fn formats(&self) -> bool {
         self.takes(|capabilities| on(capabilities.document_formatting_provider.as_ref()))
     }
@@ -853,6 +911,8 @@ impl Document {
         })
     }
 
+    /// Whether the server finds where things are defined, with
+    /// [`definition`](Self::definition).
     pub fn finds_definitions(&self) -> bool {
         self.takes(|capabilities| on(capabilities.definition_provider.as_ref()))
     }
@@ -924,7 +984,9 @@ impl Document {
     /// says of its capabilities.
     fn takes(&self, takes: impl FnOnce(&ServerCapabilities) -> bool) -> bool {
         self.opened.get()
-            && (self.client.capabilities()).is_some_and(|capabilities| takes(&capabilities))
+            && self
+                .capabilities()
+                .is_some_and(|capabilities| takes(&capabilities))
     }
 
     fn identifier(&self) -> TextDocumentIdentifier {
@@ -944,6 +1006,10 @@ impl Drop for Document {
             self.view.completion().remove_provider(&self.completion);
         }
         self.clear_diagnostics();
+        let table = self.buffer.tag_table();
+        for underline in &self.underlines {
+            table.remove(underline);
+        }
         self.highlighter.clear(&self.buffer);
         if self.takes(|_| true) {
             self.client
@@ -953,6 +1019,37 @@ impl Drop for Document {
         }
         self.client.remove(&self.uri, self);
     }
+}
+
+/// The underlines of diagnostics, one for each of [`SEVERITIES`], in their
+/// colours, added to `table`.
+fn underline_tags(table: &gtk::TextTagTable) -> [gtk::TextTag; 4] {
+    let tags = SEVERITIES.map(|_| {
+        let tag = gtk::TextTag::builder()
+            .underline(pango::Underline::Error)
+            .build();
+        table.add(&tag);
+        tag
+    });
+    color_underlines(&tags);
+    tags
+}
+
+/// Colours `underlines`, one for each of [`SEVERITIES`], as the style and
+/// the configuration have them.
+fn color_underlines(underlines: &[gtk::TextTag; 4]) {
+    let colors = Underlines::current();
+    for (tag, severity) in underlines.iter().zip(SEVERITIES) {
+        tag.set_underline_rgba(Some(&colors.of(severity)));
+    }
+}
+
+/// Where `severity` ranks among [`SEVERITIES`]: a severity not among them,
+/// as a server may give, as a hint, as its colour is.
+fn rank(severity: DiagnosticSeverity) -> usize {
+    (SEVERITIES.iter())
+        .position(|&known| known == severity)
+        .unwrap_or(0)
 }
 
 /// Whether a server takes requests that `provider`, its capability, is for.
@@ -1012,11 +1109,30 @@ fn plain(text: &str) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::tidy;
+    use lsp_types::DiagnosticSeverity;
+
+    use super::{rank, tidy};
 
     #[test]
     fn tidying_keeps_single_blank_lines() {
         assert_eq!(tidy("\n  a  \n\n\n\nb\n\nc\n\n"), "  a\n\nb\n\nc");
         assert_eq!(tidy(" \n \n"), "");
+    }
+
+    #[test]
+    fn worse_diagnostics_rank_higher() {
+        let ranks = [
+            DiagnosticSeverity::HINT,
+            DiagnosticSeverity::INFORMATION,
+            DiagnosticSeverity::WARNING,
+            DiagnosticSeverity::ERROR,
+        ]
+        .map(rank);
+        assert!(ranks.is_sorted() && ranks[0] < ranks[3]);
+        // As a hint, which a severity no server should give is coloured as.
+        assert_eq!(
+            rank(serde_json::from_str("7").unwrap()),
+            rank(DiagnosticSeverity::HINT)
+        );
     }
 }

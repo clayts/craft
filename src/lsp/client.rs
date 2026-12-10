@@ -26,17 +26,18 @@ use lsp_types::{
     ClientCapabilities, ClientInfo, CodeActionCapabilityResolveSupport,
     CodeActionClientCapabilities, CodeActionKind, CodeActionKindLiteralSupport,
     CodeActionLiteralSupport, CompletionClientCapabilities, CompletionItemCapability,
-    CompletionItemCapabilityResolveSupport, ConfigurationParams, GeneralClientCapabilities,
-    GotoCapability, HoverClientCapabilities, InitializeParams, MarkupKind, MessageType,
-    NumberOrString, ParameterInformationSettings, PositionEncodingKind, ProgressParams,
-    ProgressParamsValue, PublishDiagnosticsClientCapabilities, PublishDiagnosticsParams,
+    CompletionItemCapabilityResolveSupport, ConfigurationParams,
+    DynamicRegistrationClientCapabilities, GeneralClientCapabilities, GotoCapability,
+    HoverClientCapabilities, InitializeParams, MarkupKind, MessageType, NumberOrString,
+    ParameterInformationSettings, PositionEncodingKind, ProgressParams, ProgressParamsValue,
+    PublishDiagnosticsClientCapabilities, PublishDiagnosticsParams, RegistrationParams,
     RenameClientCapabilities, ResourceOperationKind, SemanticTokenModifier, SemanticTokenType,
     SemanticTokensClientCapabilities, SemanticTokensClientCapabilitiesRequests,
     SemanticTokensFullOptions, SemanticTokensWorkspaceClientCapabilities, ServerCapabilities,
     ShowMessageParams, SignatureHelpClientCapabilities, SignatureInformationSettings,
-    TextDocumentClientCapabilities, TextDocumentSyncClientCapabilities, TokenFormat, Uri,
-    WindowClientCapabilities, WorkDoneProgress, WorkspaceClientCapabilities, WorkspaceEdit,
-    WorkspaceEditClientCapabilities, WorkspaceFolder,
+    TextDocumentClientCapabilities, TextDocumentSyncClientCapabilities, TokenFormat,
+    UnregistrationParams, Uri, WindowClientCapabilities, WorkDoneProgress,
+    WorkspaceClientCapabilities, WorkspaceEdit, WorkspaceEditClientCapabilities, WorkspaceFolder,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -121,6 +122,11 @@ pub(super) struct Client {
     last_id: Cell<i32>,
     /// Whether the status counts the server running, to be told as it stops.
     counted: Cell<bool>,
+    /// What the server has taken on since it started, as it may say.
+    registrations: RefCell<Vec<Registration>>,
+    /// Counts changes to the server's capabilities, by its starting or
+    /// registering, for documents to know when theirs have changed.
+    generation: Cell<u64>,
 }
 
 struct Launch {
@@ -131,7 +137,8 @@ struct Launch {
 
 enum State {
     Starting,
-    Running(Box<ServerCapabilities>),
+    /// With the capabilities it started with.
+    Running(Rc<ServerCapabilities>),
     /// Stopped, or shutting down.
     Stopped,
 }
@@ -230,6 +237,8 @@ impl Client {
             connections: Cell::default(),
             last_id: Cell::default(),
             counted: Cell::default(),
+            registrations: RefCell::default(),
+            generation: Cell::default(),
         });
         glib::spawn_future_local(Rc::clone(&client).launch(environment));
         client
@@ -273,13 +282,52 @@ impl Client {
         matches!(*self.state.borrow(), State::Stopped)
     }
 
-    /// The server's capabilities, while it is running.
+    /// The server's capabilities, while it is running, as it started with
+    /// them: documents' may have grown since, as
+    /// [`capabilities_for`](Self::capabilities_for) says.
     pub(super) fn capabilities(&self) -> Option<Ref<'_, ServerCapabilities>> {
         Ref::filter_map(self.state.borrow(), |state| match state {
             State::Running(capabilities) => Some(&**capabilities),
             _ => None,
         })
         .ok()
+    }
+
+    /// The server's capabilities for the document at `uri`, in the LSP
+    /// language `language`, while it is running: those it started with, and
+    /// those it has since registered for the document.
+    pub(super) fn capabilities_for(
+        &self,
+        language: &str,
+        uri: &Uri,
+    ) -> Option<Rc<ServerCapabilities>> {
+        let State::Running(started) = &*self.state.borrow() else {
+            return None;
+        };
+        let registrations = self.registrations.borrow();
+        let mut registered = (registrations.iter())
+            .filter(|registration| registration.is_for(language, uri))
+            .peekable();
+        if registered.peek().is_none() {
+            return Some(Rc::clone(started));
+        }
+        let mut capabilities = ServerCapabilities::clone(started);
+        for registration in registered {
+            registration.extend(&mut capabilities);
+        }
+        Some(Rc::new(capabilities))
+    }
+
+    /// Counts changes to the server's capabilities, for what keeps those of
+    /// [`capabilities_for`](Self::capabilities_for) to know when they are no
+    /// longer current.
+    pub(super) fn generation(&self) -> u64 {
+        self.generation.get()
+    }
+
+    /// Notes that the server's capabilities have changed.
+    fn changed(&self) {
+        self.generation.set(self.generation.get() + 1);
     }
 
     pub(super) fn encoding(&self) -> Encoding {
@@ -402,7 +450,8 @@ impl Client {
                     );
                 }
                 self.state
-                    .replace(State::Running(Box::new(result.capabilities)));
+                    .replace(State::Running(Rc::new(result.capabilities)));
+                self.changed();
                 self.status.started(self.name());
                 self.counted.set(true);
                 for document in self.documents() {
@@ -422,59 +471,7 @@ impl Client {
     #[expect(deprecated, reason = "some servers read `root_uri` alone")]
     fn initialize_params(&self) -> InitializeParams {
         let folder = self.workspace_folder();
-        let text_document = TextDocumentClientCapabilities {
-            synchronization: Some(TextDocumentSyncClientCapabilities {
-                did_save: Some(true),
-                ..Default::default()
-            }),
-            publish_diagnostics: Some(PublishDiagnosticsClientCapabilities {
-                version_support: Some(true),
-                ..Default::default()
-            }),
-            completion: Some(CompletionClientCapabilities {
-                completion_item: Some(CompletionItemCapability {
-                    snippet_support: Some(true),
-                    documentation_format: Some(vec![MarkupKind::Markdown, MarkupKind::PlainText]),
-                    // Imports are costly to find for every item.
-                    resolve_support: Some(CompletionItemCapabilityResolveSupport {
-                        properties: vec!["additionalTextEdits".to_owned()],
-                    }),
-                    ..Default::default()
-                }),
-                context_support: Some(true),
-                ..Default::default()
-            }),
-            hover: Some(HoverClientCapabilities {
-                content_format: Some(vec![MarkupKind::Markdown, MarkupKind::PlainText]),
-                ..Default::default()
-            }),
-            code_action: Some(code_action_capabilities()),
-            rename: Some(RenameClientCapabilities {
-                prepare_support: Some(true),
-                ..Default::default()
-            }),
-            signature_help: Some(signature_help_capabilities()),
-            definition: Some(GotoCapability {
-                link_support: Some(true),
-                ..Default::default()
-            }),
-            semantic_tokens: Some(SemanticTokensClientCapabilities {
-                requests: SemanticTokensClientCapabilitiesRequests {
-                    range: Some(false),
-                    full: Some(SemanticTokensFullOptions::Delta { delta: Some(true) }),
-                },
-                token_types: TOKEN_TYPES.to_vec(),
-                token_modifiers: TOKEN_MODIFIERS.to_vec(),
-                formats: vec![TokenFormat::RELATIVE],
-                overlapping_token_support: Some(false),
-                multiline_token_support: Some(false),
-                // Syntax highlighting stays, and tokens the theme leaves be
-                // keep its colors.
-                augments_syntax_tokens: Some(true),
-                ..Default::default()
-            }),
-            ..Default::default()
-        };
+        let text_document = text_document_capabilities();
         InitializeParams {
             process_id: Some(std::process::id()),
             root_uri: folder.as_ref().map(|folder| folder.uri.clone()),
@@ -666,10 +663,23 @@ impl Client {
                     document.rehighlight();
                 }
             }
+            request::RegisterCapability::METHOD => {
+                if let Some(params) = parse::<RegistrationParams>(params) {
+                    self.register(params.registrations);
+                }
+                self.send(id, None, Body::Result(()));
+            }
+            request::UnregisterCapability::METHOD => {
+                if let Some(params) = parse::<UnregistrationParams>(params) {
+                    let ids: HashSet<String> = (params.unregisterations.into_iter())
+                        .map(|gone| gone.id)
+                        .collect();
+                    self.unregister(|registration| ids.contains(&registration.id));
+                }
+                self.send(id, None, Body::Result(()));
+            }
             // Accepted, though nothing comes of them.
             request::WorkDoneProgressCreate::METHOD
-            | request::RegisterCapability::METHOD
-            | request::UnregisterCapability::METHOD
             | request::ShowMessageRequest::METHOD
             | request::WorkspaceDiagnosticRefresh::METHOD
             | request::InlayHintRefreshRequest::METHOD
@@ -683,6 +693,37 @@ impl Client {
                     message: format!("{method} is not supported"),
                 }),
             ),
+        }
+    }
+
+    /// Takes up what the server has taken on, in place of anything it took
+    /// on before under the same IDs.
+    fn register(&self, registrations: Vec<lsp_types::Registration>) {
+        let registrations: Vec<Registration> =
+            registrations.into_iter().map(Registration::new).collect();
+        let ids: HashSet<&str> = (registrations.iter())
+            .map(|registration| registration.id.as_str())
+            .collect();
+        self.unregister(|registration| ids.contains(registration.id.as_str()));
+        let highlights = (registrations.iter()).any(Registration::highlights);
+        self.registrations.borrow_mut().extend(registrations);
+        self.changed();
+        // As the server may only now give tokens.
+        if highlights {
+            for document in self.documents() {
+                document.rehighlight();
+            }
+        }
+    }
+
+    /// Forgets what the server has taken on that `gone` picks out.
+    fn unregister(&self, gone: impl Fn(&Registration) -> bool) {
+        let mut registrations = self.registrations.borrow_mut();
+        let before = registrations.len();
+        registrations.retain(|registration| !gone(registration));
+        if registrations.len() != before {
+            drop(registrations);
+            self.changed();
         }
     }
 
@@ -741,29 +782,21 @@ impl Client {
         // Servers may escape URIs differently; GIO's form is the key.
         let file = gio::File::for_uri(params.uri.as_str());
         let uri = file.uri();
-        let document = self
-            .documents
-            .borrow()
-            .get(uri.as_str())
-            .and_then(Weak::upgrade);
-        let mut diagnostics = params.diagnostics;
-        // What the file's server finds too, a linter leaves to it.
-        if document
-            .as_ref()
-            .is_some_and(|document| document.is_served())
-        {
-            diagnostics.retain(|diagnostic| !self.server.duplicates(diagnostic));
-        }
         let mut diagnosed = self.diagnosed.borrow_mut();
-        if diagnostics.is_empty() {
+        if params.diagnostics.is_empty() {
             diagnosed.remove(uri.as_str());
         } else {
             diagnosed.insert(uri.to_string());
         }
         drop(diagnosed);
-        (self.status).diagnosed(self.name(), &file, &diagnostics, self.encoding());
+        (self.status).diagnosed(self.name(), &file, &params.diagnostics, self.encoding());
+        let document = self
+            .documents
+            .borrow()
+            .get(uri.as_str())
+            .and_then(Weak::upgrade);
         if let Some(document) = document {
-            document.set_diagnostics(params.version, diagnostics);
+            document.set_diagnostics(params.version, params.diagnostics);
         }
     }
 
@@ -797,12 +830,14 @@ impl Client {
     }
 
     /// Ends the connection, killing the server if it is still running, and
-    /// forgets what the server had: the documents, its work in progress, and
-    /// what it found wrong, and that it ran. Returns when the connection
-    /// began.
+    /// forgets what the server had: the documents, what it took on, its work
+    /// in progress, and what it found wrong, and that it ran. Returns when
+    /// the connection began.
     fn disconnect(&self) -> Option<Instant> {
         // Dropping the connection reaps the process and fails pending requests.
         let started = self.connection.take().map(|connection| connection.started);
+        self.registrations.take();
+        self.changed();
         for document in self.documents() {
             document.closed();
         }
@@ -851,6 +886,232 @@ impl Client {
     }
 }
 
+/// Something a server has taken on since it started, such as formatting.
+struct Registration {
+    id: String,
+    method: String,
+    /// The documents it is for, or all the server has, if it does not say.
+    selector: Option<Vec<Filter>>,
+    /// Its options, but for the documents.
+    options: serde_json::Value,
+}
+
+/// Documents that something a server takes on is for.
+#[derive(Deserialize)]
+struct Filter {
+    language: Option<String>,
+    scheme: Option<String>,
+    pattern: Option<Pattern>,
+    /// Cells of notebooks, rather than documents, if it says.
+    notebook: Option<serde_json::Value>,
+}
+
+/// A glob that files' paths match, on its own or within a folder.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Pattern {
+    Glob(String),
+    #[serde(rename_all = "camelCase")]
+    Relative {
+        base_uri: serde_json::Value,
+        pattern: String,
+    },
+}
+
+impl Registration {
+    fn new(registration: lsp_types::Registration) -> Self {
+        let mut options = registration.register_options.unwrap_or_default();
+        let selector = (options.as_object_mut())
+            .and_then(|options| options.remove("documentSelector"))
+            .and_then(|selector| serde_json::from_value(selector).ok());
+        if options.is_null() {
+            options = serde_json::Value::Object(serde_json::Map::new());
+        }
+        Self {
+            id: registration.id,
+            method: registration.method,
+            selector,
+            options,
+        }
+    }
+
+    /// Whether it is for the document at `uri`, in the LSP language
+    /// `language`.
+    fn is_for(&self, language: &str, uri: &Uri) -> bool {
+        self.selector
+            .as_ref()
+            .is_none_or(|filters| (filters.iter()).any(|filter| filter.is_for(language, uri)))
+    }
+
+    /// Whether it is for semantic tokens, which documents can show only once
+    /// the server has given their legend.
+    fn highlights(&self) -> bool {
+        self.method == request::SemanticTokensFullRequest::METHOD.trim_end_matches("/full")
+    }
+
+    /// Adds it to `capabilities`, in place of what they had for its method,
+    /// if Craft makes use of it, and its options are as the method's are.
+    fn extend(&self, capabilities: &mut ServerCapabilities) {
+        let options = &self.options;
+        match self.method.as_str() {
+            request::Formatting::METHOD => {
+                set(&mut capabilities.document_formatting_provider, options);
+            }
+            request::CodeActionRequest::METHOD => {
+                set(&mut capabilities.code_action_provider, options);
+            }
+            request::Completion::METHOD => set(&mut capabilities.completion_provider, options),
+            request::HoverRequest::METHOD => set(&mut capabilities.hover_provider, options),
+            request::SignatureHelpRequest::METHOD => {
+                set(&mut capabilities.signature_help_provider, options);
+            }
+            request::GotoDefinition::METHOD => set(&mut capabilities.definition_provider, options),
+            request::References::METHOD => set(&mut capabilities.references_provider, options),
+            request::Rename::METHOD => set(&mut capabilities.rename_provider, options),
+            _ if self.highlights() => set(&mut capabilities.semantic_tokens_provider, options),
+            _ => {}
+        }
+    }
+}
+
+/// Sets `capability` to `options`, if they are what it takes.
+fn set<T: DeserializeOwned>(capability: &mut Option<T>, options: &serde_json::Value) {
+    if let Ok(options) = T::deserialize(options) {
+        *capability = Some(options);
+    }
+}
+
+impl Filter {
+    fn is_for(&self, language: &str, uri: &Uri) -> bool {
+        let path = || gio::File::for_uri(uri.as_str()).path();
+        self.notebook.is_none()
+            && (self.language.as_deref()).is_none_or(|own| own == language)
+            && (self.scheme.as_deref())
+                .is_none_or(|own| uri.scheme().is_some_and(|scheme| scheme.as_str() == own))
+            && self.pattern.as_ref().is_none_or(|pattern| {
+                path().is_some_and(|path| pattern.matches(&path.to_string_lossy()))
+            })
+    }
+}
+
+impl Pattern {
+    /// Whether the file at `path` matches: its whole path, or, for a glob of
+    /// no folders, its name.
+    fn matches(&self, path: &str) -> bool {
+        let pattern = match self {
+            Self::Glob(pattern) => pattern,
+            Self::Relative { base_uri, pattern } => {
+                // The folder, as a URI or a workspace folder.
+                let base = (base_uri.as_str())
+                    .or_else(|| base_uri.get("uri")?.as_str())
+                    .and_then(|base| gio::File::for_uri(base).path());
+                let Some(base) = base else {
+                    return false;
+                };
+                let base = base.to_string_lossy();
+                return (path.strip_prefix(base.trim_end_matches('/')))
+                    .and_then(|path| path.strip_prefix('/'))
+                    .is_some_and(|path| glob(pattern, path));
+            }
+        };
+        glob(pattern, path)
+            || (!pattern.contains('/')
+                && (path.rsplit('/').next()).is_some_and(|name| glob(pattern, name)))
+    }
+}
+
+/// Whether `path` matches the glob `pattern`, in which `*` stands for any
+/// characters within a folder's name or a file's, `**` for any folders,
+/// `?` for any character, `{a,b}` for either, and `[ab]` for one of those,
+/// or `[!ab]` one not.
+fn glob(pattern: &str, path: &str) -> bool {
+    let path: Vec<char> = path.chars().collect();
+    expand(pattern).iter().any(|pattern| {
+        let pattern: Vec<char> = pattern.chars().collect();
+        matches(&pattern, &path)
+    })
+}
+
+/// The globs that `pattern` stands for, its braces' alternatives each taken.
+fn expand(pattern: &str) -> Vec<String> {
+    let Some(open) = pattern.find('{') else {
+        return vec![pattern.to_owned()];
+    };
+    let (mut depth, mut close, mut commas) = (0, None, Vec::new());
+    for (at, c) in pattern[open..].char_indices() {
+        match c {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    close = Some(open + at);
+                    break;
+                }
+            }
+            ',' if depth == 1 => commas.push(open + at),
+            _ => {}
+        }
+    }
+    let Some(close) = close else {
+        return vec![pattern.to_owned()];
+    };
+    let bounds = std::iter::once(open).chain(commas).chain([close]);
+    let bounds: Vec<usize> = bounds.collect();
+    (bounds.windows(2))
+        .flat_map(|pair| {
+            let rest = format!(
+                "{}{}{}",
+                &pattern[..open],
+                &pattern[pair[0] + 1..pair[1]],
+                &pattern[close + 1..]
+            );
+            expand(&rest)
+        })
+        .collect()
+}
+
+/// Whether `path` matches `pattern`, a glob without braces.
+fn matches(pattern: &[char], path: &[char]) -> bool {
+    match pattern {
+        [] => path.is_empty(),
+        // Folders, `**/` none at all, or else any characters.
+        ['*', '*', '/', rest @ ..] => (0..=path.len())
+            .filter(|&at| at == 0 || path[at - 1] == '/')
+            .any(|at| matches(rest, &path[at..])),
+        ['*', '*', rest @ ..] => (0..=path.len()).any(|at| matches(rest, &path[at..])),
+        ['*', rest @ ..] => (0..=path.len())
+            .take_while(|&at| at == 0 || path[at - 1] != '/')
+            .any(|at| matches(rest, &path[at..])),
+        ['?', rest @ ..] => path.first().is_some_and(|&c| c != '/') && matches(rest, &path[1..]),
+        // A class, which ends at a `]` after its first character.
+        ['[', class @ ..] if (1..class.len()).any(|at| class[at] == ']') => {
+            let end = (1..class.len())
+                .find(|&at| class[at] == ']')
+                .unwrap_or_default();
+            let (mut set, rest) = (&class[..end], &class[end + 1..]);
+            let negated = matches!(set, ['!' | '^', ..]);
+            if negated {
+                set = &set[1..];
+            }
+            let Some(&c) = path.first().filter(|&&c| c != '/') else {
+                return false;
+            };
+            let (mut within, mut at) = (false, 0);
+            while at < set.len() {
+                if at + 2 < set.len() && set[at + 1] == '-' {
+                    within |= (set[at]..=set[at + 2]).contains(&c);
+                    at += 3;
+                } else {
+                    within |= set[at] == c;
+                    at += 1;
+                }
+            }
+            within != negated && matches(rest, &path[1..])
+        }
+        [c, rest @ ..] => path.first() == Some(c) && matches(rest, &path[1..]),
+    }
+}
+
 /// Removes a request from the pending ones when its future completes or is
 /// dropped, telling the server in the latter case.
 struct Pending<'a> {
@@ -893,10 +1154,82 @@ fn is_routine(code: i64) -> bool {
     matches!(code, -32800 | -32801 | -32802 | -32601)
 }
 
+/// What Craft takes of requests about documents, much of which servers may
+/// take on only once started.
+fn text_document_capabilities() -> TextDocumentClientCapabilities {
+    // What servers may take on once started, rather than declare as they
+    // start, as Biome and Ruff do some of what they do, or as some do only
+    // once their settings say to.
+    let dynamic = Some(true);
+    TextDocumentClientCapabilities {
+        synchronization: Some(TextDocumentSyncClientCapabilities {
+            did_save: Some(true),
+            ..Default::default()
+        }),
+        publish_diagnostics: Some(PublishDiagnosticsClientCapabilities {
+            version_support: Some(true),
+            ..Default::default()
+        }),
+        completion: Some(CompletionClientCapabilities {
+            dynamic_registration: dynamic,
+            completion_item: Some(CompletionItemCapability {
+                snippet_support: Some(true),
+                documentation_format: Some(vec![MarkupKind::Markdown, MarkupKind::PlainText]),
+                // Imports are costly to find for every item.
+                resolve_support: Some(CompletionItemCapabilityResolveSupport {
+                    properties: vec!["additionalTextEdits".to_owned()],
+                }),
+                ..Default::default()
+            }),
+            context_support: Some(true),
+            ..Default::default()
+        }),
+        hover: Some(HoverClientCapabilities {
+            dynamic_registration: dynamic,
+            content_format: Some(vec![MarkupKind::Markdown, MarkupKind::PlainText]),
+        }),
+        code_action: Some(code_action_capabilities()),
+        formatting: Some(DynamicRegistrationClientCapabilities {
+            dynamic_registration: dynamic,
+        }),
+        rename: Some(RenameClientCapabilities {
+            dynamic_registration: dynamic,
+            prepare_support: Some(true),
+            ..Default::default()
+        }),
+        signature_help: Some(signature_help_capabilities()),
+        definition: Some(GotoCapability {
+            dynamic_registration: dynamic,
+            link_support: Some(true),
+        }),
+        references: Some(DynamicRegistrationClientCapabilities {
+            dynamic_registration: dynamic,
+        }),
+        semantic_tokens: Some(SemanticTokensClientCapabilities {
+            dynamic_registration: dynamic,
+            requests: SemanticTokensClientCapabilitiesRequests {
+                range: Some(false),
+                full: Some(SemanticTokensFullOptions::Delta { delta: Some(true) }),
+            },
+            token_types: TOKEN_TYPES.to_vec(),
+            token_modifiers: TOKEN_MODIFIERS.to_vec(),
+            formats: vec![TokenFormat::RELATIVE],
+            overlapping_token_support: Some(false),
+            multiline_token_support: Some(false),
+            // Syntax highlighting stays, and tokens the theme leaves be
+            // keep its colors.
+            augments_syntax_tokens: Some(true),
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
+}
+
 /// What Craft takes of signature help: plain documentation, and parameters
 /// by their places in signatures.
 fn signature_help_capabilities() -> SignatureHelpClientCapabilities {
     SignatureHelpClientCapabilities {
+        dynamic_registration: Some(true),
         signature_information: Some(SignatureInformationSettings {
             documentation_format: Some(vec![MarkupKind::PlainText]),
             parameter_information: Some(ParameterInformationSettings {
@@ -905,7 +1238,6 @@ fn signature_help_capabilities() -> SignatureHelpClientCapabilities {
             active_parameter_support: Some(true),
         }),
         context_support: Some(true),
-        ..Default::default()
     }
 }
 
@@ -913,6 +1245,7 @@ fn signature_help_capabilities() -> SignatureHelpClientCapabilities {
 /// any kind, with their edits left out until one is chosen.
 fn code_action_capabilities() -> CodeActionClientCapabilities {
     CodeActionClientCapabilities {
+        dynamic_registration: Some(true),
         // Servers may offer other kinds too.
         code_action_literal_support: Some(CodeActionLiteralSupport {
             code_action_kind: CodeActionKindLiteralSupport {
@@ -1000,6 +1333,120 @@ fn read_message(reader: &mut impl BufRead) -> io::Result<Option<Vec<u8>>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn registration(method: &str, options: serde_json::Value) -> Registration {
+        Registration::new(lsp_types::Registration {
+            id: "1".to_owned(),
+            method: method.to_owned(),
+            register_options: Some(options),
+        })
+    }
+
+    fn uri(uri: &str) -> Uri {
+        uri.parse().unwrap()
+    }
+
+    #[test]
+    fn matches_globs() {
+        assert!(glob("**/*.py", "/home/a/b.py"));
+        assert!(glob("**/*.py", "b.py"));
+        assert!(!glob("**/*.py", "/home/a/b.pyi"));
+        assert!(glob("/home/**/b.py", "/home/b.py"));
+        assert!(glob("/home/**/b.py", "/home/a/c/b.py"));
+        assert!(!glob("/home/*.py", "/home/a/b.py"));
+        assert!(glob("/home/*/b.py", "/home/a/b.py"));
+        assert!(glob("*.{js,ts}", "a.ts"));
+        assert!(glob("*.{js,{c,m}ts}", "a.mts"));
+        assert!(!glob("*.{js,ts}", "a.css"));
+        assert!(glob("?.rs", "a.rs"));
+        assert!(!glob("?.rs", "ab.rs"));
+        assert!(glob("[a-c]x[!y]", "bxz"));
+        assert!(!glob("[a-c]x[!y]", "bxy"));
+        assert!(!glob("[a-c]x", "-x"));
+        assert!(glob("a[b", "a[b"));
+        assert!(glob("**", "/any/thing"));
+    }
+
+    #[test]
+    fn registrations_are_for_the_documents_they_select() {
+        let file = uri("file:///home/a/b.py");
+        let all = registration(request::Formatting::METHOD, serde_json::Value::Null);
+        assert!(all.is_for("python", &file));
+        let by_language = registration(
+            request::Formatting::METHOD,
+            serde_json::json!({ "documentSelector": [
+                { "language": "markdown" },
+                { "language": "python", "scheme": "file" },
+            ] }),
+        );
+        assert!(by_language.is_for("python", &file));
+        assert!(!by_language.is_for("python", &uri("untitled:b.py")));
+        assert!(!by_language.is_for("rust", &file));
+        let cells = registration(
+            request::Formatting::METHOD,
+            serde_json::json!({ "documentSelector": [{ "language": "python", "notebook": "*" }] }),
+        );
+        assert!(!cells.is_for("python", &file));
+        let by_pattern = registration(
+            request::Formatting::METHOD,
+            serde_json::json!({ "documentSelector": [
+                { "pattern": "*.py" },
+                { "pattern": { "baseUri": "file:///home/c", "pattern": "**/*.rs" } },
+            ] }),
+        );
+        assert!(by_pattern.is_for("python", &file));
+        assert!(by_pattern.is_for("rust", &uri("file:///home/c/d/e.rs")));
+        assert!(!by_pattern.is_for("rust", &uri("file:///home/a/e.rs")));
+        let none = registration(
+            request::Formatting::METHOD,
+            serde_json::json!({ "documentSelector": [] }),
+        );
+        assert!(!none.is_for("python", &file));
+    }
+
+    #[test]
+    fn registrations_extend_capabilities() {
+        let mut capabilities = ServerCapabilities::default();
+        registration(request::Formatting::METHOD, serde_json::Value::Null)
+            .extend(&mut capabilities);
+        assert!(matches!(
+            capabilities.document_formatting_provider,
+            Some(lsp_types::OneOf::Right(_))
+        ));
+        registration(
+            request::CodeActionRequest::METHOD,
+            serde_json::json!({ "documentSelector": null, "resolveProvider": true }),
+        )
+        .extend(&mut capabilities);
+        assert!(matches!(
+            capabilities.code_action_provider,
+            Some(lsp_types::CodeActionProviderCapability::Options(
+                lsp_types::CodeActionOptions {
+                    resolve_provider: Some(true),
+                    ..
+                }
+            ))
+        ));
+        let tokens = registration(
+            "textDocument/semanticTokens",
+            serde_json::json!({
+                "legend": { "tokenTypes": ["type"], "tokenModifiers": [] },
+                "full": { "delta": true },
+            }),
+        );
+        assert!(tokens.highlights());
+        tokens.extend(&mut capabilities);
+        assert!(capabilities.semantic_tokens_provider.is_some());
+        // Without the legend, tokens could not be read.
+        let mut without = ServerCapabilities::default();
+        registration("textDocument/semanticTokens", serde_json::json!({})).extend(&mut without);
+        assert!(without.semantic_tokens_provider.is_none());
+        registration("workspace/didChangeWatchedFiles", serde_json::json!({})).extend(&mut without);
+        assert_eq!(
+            serde_json::to_value(&without).unwrap(),
+            serde_json::to_value(ServerCapabilities::default()).unwrap()
+        );
+    }
 
     #[test]
     fn reads_framed_messages() {

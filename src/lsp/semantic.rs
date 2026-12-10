@@ -166,7 +166,7 @@ impl Highlighter {
     pub fn refresh(&self, document: &Document) {
         self.timer.stop();
         let client = Rc::clone(document.client());
-        let Some(delta) = client.capabilities().and_then(|capabilities| {
+        let Some(delta) = document.capabilities().and_then(|capabilities| {
             let (delta, _) = options(&capabilities)?;
             Some(delta)
         }) else {
@@ -245,7 +245,7 @@ impl Highlighter {
         let Some((tokens, version)) = tokens.as_ref() else {
             return;
         };
-        let capabilities = document.client().capabilities();
+        let capabilities = document.capabilities();
         let Some((_, legend)) = capabilities.as_deref().and_then(options) else {
             return;
         };

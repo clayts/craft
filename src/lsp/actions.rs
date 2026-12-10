@@ -7,9 +7,9 @@ use std::rc::{Rc, Weak};
 use gtk::prelude::*;
 use lsp_types::request::{CodeActionRequest, CodeActionResolveRequest, ExecuteCommand};
 use lsp_types::{
-    CodeActionContext, CodeActionOrCommand, CodeActionParams, CodeActionProviderCapability,
-    CodeActionTriggerKind, Diagnostic, ExecuteCommandParams, PartialResultParams, Position, Range,
-    TextDocumentIdentifier, TextEdit, WorkDoneProgressParams,
+    CodeActionContext, CodeActionOrCommand, CodeActionParams, CodeActionTriggerKind, Diagnostic,
+    ExecuteCommandParams, PartialResultParams, Position, Range, TextDocumentIdentifier, TextEdit,
+    WorkDoneProgressParams,
 };
 
 use super::Encoding;
@@ -21,6 +21,8 @@ use crate::editor::{Editor, line_end};
 pub struct Action {
     client: Rc<Client>,
     offer: CodeActionOrCommand,
+    /// Whether the server fills in actions' edits only once asked to.
+    resolves: bool,
 }
 
 /// The server an edit comes from, whose encoding its positions are in, and
@@ -58,12 +60,14 @@ impl Origin {
 }
 
 /// What `client` offers to do with `range` of `document`, where it found
-/// `diagnostics`, but for what it says cannot be done now.
+/// `diagnostics`, but for what it says cannot be done now: actions whose
+/// edits it fills in only once asked to, if it `resolves` them.
 pub(super) async fn request(
     client: Rc<Client>,
     document: TextDocumentIdentifier,
     range: Range,
     diagnostics: Vec<Diagnostic>,
+    resolves: bool,
 ) -> Vec<Action> {
     let params = CodeActionParams {
         text_document: document,
@@ -86,6 +90,7 @@ pub(super) async fn request(
         .map(|offer| Action {
             client: Rc::clone(&client),
             offer,
+            resolves,
         })
         .collect()
 }
@@ -117,11 +122,10 @@ impl Action {
     /// first if it left them out, then, once they are made, has the server
     /// run its command, as that may count on them.
     pub async fn perform(self) {
-        let resolvable = self.resolvable();
         let (edit, command) = match self.offer {
             CodeActionOrCommand::Command(command) => (None, Some(command)),
             CodeActionOrCommand::CodeAction(action) => {
-                let action = if action.edit.is_none() && resolvable {
+                let action = if action.edit.is_none() && self.resolves {
                     (self.client)
                         .request::<CodeActionResolveRequest>(action.clone())
                         .await
@@ -147,17 +151,6 @@ impl Action {
             // by itself.
             let _ = self.client.request::<ExecuteCommand>(params).await;
         }
-    }
-
-    /// Whether the server fills in actions' edits only once asked to.
-    fn resolvable(&self) -> bool {
-        self.client.capabilities().is_some_and(|capabilities| {
-            matches!(
-                &capabilities.code_action_provider,
-                Some(CodeActionProviderCapability::Options(options))
-                    if options.resolve_provider == Some(true)
-            )
-        })
     }
 }
 
