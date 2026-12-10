@@ -873,9 +873,8 @@ fn add_actions(inner: &Rc<Inner>) {
         }),
         ("drop-stash", Inner::drop_stash),
         ("reset", |inner| {
-            let body = "Every change, staged or not, will be lost, and untracked files \
-                        will be moved to the trash."
-                .to_owned();
+            let body =
+                "Every change will be discarded and untracked files moved to the trash.".to_owned();
             inner.ask("Discard All Changes?", body, Inner::reset);
         }),
     ];
