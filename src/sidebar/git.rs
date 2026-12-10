@@ -399,6 +399,14 @@ impl Inner {
                     "commit" => repository && !state.conflicted && (state.staged || state.merging),
                     "stage-all" => repository && state.unstaged,
                     "unstage-all" => repository && state.staged,
+                    // Not once pushed, which only a force push would undo.
+                    "undo-commit" => {
+                        let status = self.status.borrow();
+                        repository
+                            && committed
+                            && !state.merging
+                            && (status.upstream.is_none() || status.ahead > 0)
+                    }
                     "stash" => repository && (state.staged || state.unstaged),
                     "reset" => {
                         repository
@@ -668,6 +676,34 @@ impl Inner {
         self.git("Stage", args.collect::<Vec<OsString>>(), |_| {});
     }
 
+    /// Undoes the last commit, keeping its changes, staged, and its message,
+    /// as the draft to commit with again. The first commit is undone too,
+    /// leaving the branch with none, but a merge is not.
+    fn undo_commit(self: &Rc<Self>) {
+        let Some(top) = self.top.borrow().clone() else {
+            return;
+        };
+        let message = Rc::new(RefCell::new(String::new()));
+        let written = message.clone();
+        let task = async move {
+            let parents = git::run(&top, ["rev-list", "--parents", "-n", "1", "HEAD"]).await?;
+            let parents = String::from_utf8_lossy(&parents).split_whitespace().count() - 1;
+            let text = git::run(&top, ["log", "-1", "--format=%B"]).await?;
+            written.replace(String::from_utf8_lossy(&text).trim().to_owned());
+            match parents {
+                0 => git::run(&top, ["update-ref", "-d", "HEAD"]).await.map(drop),
+                1 => git::run(&top, ["reset", "--soft", "--quiet", "HEAD~1"])
+                    .await
+                    .map(drop),
+                _ => Err("A merge commit cannot be undone".to_owned()),
+            }
+        };
+        self.run("Undo Commit", task, move |inner| {
+            inner.draft.replace(Draft::of(&message.borrow()));
+            inner.toast("Commit undone");
+        });
+    }
+
     /// Unstages every change staged, but conflicts, which are not.
     fn unstage_all(self: &Rc<Self>) {
         let mut paths: Vec<OsString> = Vec::new();
@@ -847,7 +883,7 @@ type ActivateWith = fn(&Rc<Inner>, &str);
 
 /// Adds the page's actions to `inner`'s group.
 fn add_actions(inner: &Rc<Inner>) {
-    let plain: [(&str, Activate); 12] = [
+    let plain: [(&str, Activate); 13] = [
         ("init", Inner::init),
         ("fetch", |inner| {
             inner.git("Fetch", ["fetch", "--all", "--prune", "--quiet"], |inner| {
@@ -860,6 +896,7 @@ fn add_actions(inner: &Rc<Inner>) {
         ("push", Inner::push),
         ("commit", Inner::commit),
         ("stage-all", Inner::stage_all),
+        ("undo-commit", Inner::undo_commit),
         ("unstage-all", Inner::unstage_all),
         ("stash", |inner| {
             let args = ["stash", "push", "--include-untracked", "--quiet"];
@@ -1195,8 +1232,8 @@ impl State {
     }
 }
 
-/// The row of buttons for pulling and pushing, with their counts, and for
-/// the stash's menu. Returns it, and the buttons for pulling and pushing,
+/// The row of buttons for pulling and pushing, with their counts, for
+/// undoing the last commit, and for the stash's menu. Returns it, and the buttons for pulling and pushing,
 /// each with its count.
 fn sync_row() -> (
     gtk::Box,
@@ -1205,6 +1242,11 @@ fn sync_row() -> (
 ) {
     let (pull, behind) = sync_button("go-down-symbolic", "Pull", "git.pull");
     let (push, ahead) = sync_button("go-up-symbolic", "Push", "git.push");
+    let undo = gtk::Button::builder()
+        .icon_name("edit-undo-symbolic")
+        .tooltip_text("Undo Last Commit")
+        .action_name("git.undo-commit")
+        .build();
     let stash = gtk::MenuButton::builder()
         .icon_name("vcs-stash-symbolic")
         .tooltip_text("Stash")
@@ -1219,6 +1261,7 @@ fn sync_row() -> (
     syncing.append(&push);
     let sync = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     sync.append(&syncing);
+    sync.append(&undo);
     sync.append(&stash);
     (sync, (pull, behind), (push, ahead))
 }
