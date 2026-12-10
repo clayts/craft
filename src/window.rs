@@ -8,6 +8,8 @@ pub mod recent;
 pub mod references;
 pub mod rename;
 
+use std::path::PathBuf;
+
 use adw::prelude::*;
 use adw::subclass::prelude::*;
 use futures_util::FutureExt;
@@ -496,6 +498,23 @@ impl Window {
         } else {
             self.add(&Tab::Diff(Diff::new(file, target)));
         }
+    }
+
+    /// Takes up git's changing the files at `paths` on disk: the editors
+    /// holding them as they were read them anew, unless that would lose
+    /// edits, and the language servers hear of them, for what they find
+    /// wrong to be found anew.
+    pub fn files_changed(&self, paths: &[PathBuf]) {
+        for editor in self.editors() {
+            if editor
+                .file()
+                .path()
+                .is_some_and(|path| paths.contains(&path))
+            {
+                editor.reload_if_clean();
+            }
+        }
+        self.imp().servers.files_changed(paths);
     }
 
     /// Has git's page in the sidebar and the tabs showing changes ask git

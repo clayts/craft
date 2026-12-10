@@ -9,6 +9,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::future::Future;
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
@@ -27,6 +28,18 @@ use crate::window::Window;
 /// How long after git's own files change the page asks git again, so that a
 /// burst of changes, as committing makes, asks once.
 const SETTLE: Duration = Duration::from_millis(200);
+
+/// What the page has git do that may change files in the work tree, by the
+/// name it gives the work, which language servers then hear of.
+const TOUCHING: &[&str] = &[
+    "Discard",
+    "Pull",
+    "Merge",
+    "Switch Branch",
+    "Stash",
+    "Apply Stash",
+    "Pop Stash",
+];
 
 /// How long git is at work for the page before a spinner says so.
 const SPIN: Duration = Duration::from_millis(400);
@@ -127,6 +140,10 @@ struct Inner {
     /// How long until the spinner shows, so that quick work, such as
     /// staging, does not flash it.
     spin: Timer,
+    /// Before git did what may have changed files in the work tree, the
+    /// files changed and the commit checked out, to tell language servers
+    /// of what changed once the state is known.
+    touched: RefCell<Option<(Vec<PathBuf>, Option<String>)>>,
     /// The popover for switching branches, closed as one is chosen.
     branches: gtk::Popover,
     refreshing: Latest,
@@ -205,6 +222,7 @@ impl Default for Git {
             actions,
             busy: Cell::new(false),
             spin: Timer::default(),
+            touched: RefCell::default(),
             fetching,
             branches: popover.clone(),
             refreshing: Latest::default(),
@@ -316,6 +334,10 @@ impl Inner {
     /// Shows the state, `status`, of the work tree at `top`, with `counts` of
     /// its changes, watching its git directory, `dir`.
     fn show_status(self: &Rc<Self>, top: &Path, dir: &Path, status: Status, counts: Counts) {
+        // Once git is done, not as it changes its own files meanwhile.
+        if let Some((before, commit)) = (!self.busy.get()).then(|| self.touched.take()).flatten() {
+            self.tell_servers(top, before, commit, &status);
+        }
         self.watch(dir);
         let moved = self.top.borrow().as_deref() != Some(top);
         self.top.replace(Some(top.to_owned()));
@@ -360,6 +382,44 @@ impl Inner {
             // Files' changes may have changed too.
             window.refresh_diffs();
         }
+    }
+
+    /// Tells the language servers which files in the work tree at `top` git
+    /// may have changed: those changed `before` it did, or now, by `status`,
+    /// and if it checked out another commit than `commit`, those that
+    /// differ between the two.
+    fn tell_servers(
+        &self,
+        top: &Path,
+        before: Vec<PathBuf>,
+        commit: Option<String>,
+        status: &Status,
+    ) {
+        let Some(window) = self.window() else {
+            return;
+        };
+        let mut paths = before;
+        paths.extend(changed_paths(status));
+        let commits = commit
+            .zip(status.commit.clone())
+            .filter(|(old, new)| old != new);
+        let top = top.to_owned();
+        glib::spawn_future_local(async move {
+            if let Some((old, new)) = commits {
+                let args = ["diff", "--name-only", "-z", "--no-renames", &old, &new];
+                if let Ok(out) = git::run(&top, args).await {
+                    paths.extend(
+                        (out.split(|&byte| byte == 0))
+                            .filter(|path| !path.is_empty())
+                            .map(|path| PathBuf::from(std::ffi::OsStr::from_bytes(path))),
+                    );
+                }
+            }
+            paths.sort();
+            paths.dedup();
+            let paths: Vec<PathBuf> = paths.into_iter().map(|path| top.join(path)).collect();
+            window.files_changed(&paths);
+        });
     }
 
     /// Asks git again whenever it changes what is in `dir`, its directory,
@@ -447,6 +507,11 @@ impl Inner {
             return;
         }
         self.branches.popdown();
+        if TOUCHING.contains(&what) {
+            let status = self.status.borrow();
+            self.touched
+                .replace(Some((changed_paths(&status), status.commit.clone())));
+        }
         let later = Rc::downgrade(self);
         self.spin.start(SPIN, move || {
             if let Some(inner) = later.upgrade().filter(|inner| inner.busy.get()) {
@@ -1449,6 +1514,14 @@ fn branch_menu(branch: &Branch) -> gtk::GestureClick {
         menu.append_item(&delete);
         Some(menu)
     })
+}
+
+/// The paths of the files changed in `status`, from the top of the work
+/// tree, and those they had, if renamed.
+fn changed_paths(status: &Status) -> Vec<PathBuf> {
+    (status.changes.iter())
+        .flat_map(|change| std::iter::once(change.path.clone()).chain(change.from.clone()))
+        .collect()
 }
 
 /// The rows listing the changes of `status`, in the work tree at `top`, with

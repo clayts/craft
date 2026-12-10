@@ -512,6 +512,11 @@ impl Diff {
             }
             let result = diff.write(&pick.changes, action).await;
             diff.imp().writing.set(false);
+            if action == Action::Discard
+                && let Some(path) = diff.file().path()
+            {
+                window.files_changed(&[path]);
+            }
             if let Err(err) = result {
                 let what = match action {
                     Action::Stage => "Stage",
