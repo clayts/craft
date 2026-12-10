@@ -613,24 +613,15 @@ impl Window {
             });
     }
 
-    /// Opens `folder` as a project in a new window, unless this one has
-    /// nothing open.
+    /// Opens `folder` as the project in this window, in place of any other.
+    /// The tabs open stay, but for new documents never changed.
     pub fn open_project(&self, folder: &gio::File) {
-        let reused = self.project().is_none() && self.tabs().all(|tab| tab.is_blank());
-        let window = if reused {
-            self.clone()
-        } else {
-            Self::new(&self.application().expect("windows belong to the app"))
-        };
-        window.set_project(folder);
-        // The new documents the window opened on its own give way.
-        if reused {
-            let tabs = &self.imp().tabs;
-            for tab in self.tabs().filter(Tab::is_blank).collect::<Vec<_>>() {
-                tabs.close_page(&tabs.page(tab.widget()));
-            }
+        self.set_project(folder);
+        let tabs = &self.imp().tabs;
+        for tab in self.tabs().filter(Tab::is_blank).collect::<Vec<_>>() {
+            tabs.close_page(&tabs.page(tab.widget()));
         }
-        window.present();
+        self.present();
     }
 
     /// Saves the selected tab, asking where if `choose` says so or it is new.
