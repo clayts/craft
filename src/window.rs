@@ -32,8 +32,7 @@ mod imp {
     use gtk::{gio, glib};
 
     use super::{
-        ACTIONS, CAPTURED, Listener, Tab, main_menu, open_menu, open_recent, recent, shortcuts,
-        wrap_lines, wrap_mode,
+        ACTIONS, CAPTURED, Listener, Tab, main_menu, open_recent, shortcuts, wrap_lines, wrap_mode,
     };
     use crate::editor::Editor;
     use crate::lsp;
@@ -55,7 +54,6 @@ mod imp {
         pub(super) title: adw::WindowTitle,
         /// The button showing or hiding the sidebar, in the header bar.
         pub(super) sidebar_button: gtk::ToggleButton,
-        pub(super) stack: gtk::Stack,
         pub(super) tabs: adw::TabView,
         pub(super) servers: lsp::Servers,
         pub(super) diagnostics: Diagnostics,
@@ -88,7 +86,6 @@ mod imp {
             obj.set_title(Some("Craft"));
             obj.set_default_size(1000, 700);
 
-            self.stack.add_named(&self.welcome(), Some("welcome"));
             // The tab bar shows only while there are several tabs, as in
             // GNOME's text editor.
             let tab_bar = adw::TabBar::builder()
@@ -99,12 +96,11 @@ mod imp {
             let tabs = gtk::Box::new(gtk::Orientation::Vertical, 0);
             tabs.append(&tab_bar);
             tabs.append(&self.tabs);
-            self.stack.add_named(&tabs, Some("tabs"));
 
             // The header bar is over the tabs alone, the sidebar taking the
             // window's whole height beside them.
             let content = adw::ToolbarView::builder()
-                .content(&self.stack)
+                .content(&tabs)
                 .css_classes(["editors"])
                 .build();
             let sidebar = Sidebar::new(
@@ -169,36 +165,6 @@ mod imp {
     }
 
     impl Window {
-        /// The page shown while nothing is open, offering to open a file or
-        /// a folder, or one opened lately.
-        fn welcome(&self) -> adw::StatusPage {
-            let obj = self.obj();
-            let open = gtk::MenuButton::builder()
-                .label("_Open…")
-                .use_underline(true)
-                .menu_model(&open_menu())
-                .halign(gtk::Align::Center)
-                .css_classes(["pill", "suggested-action"])
-                .build();
-            let recent = recent::list(glib::clone!(
-                #[weak]
-                obj,
-                move |uri| recent::open(&obj, uri)
-            ));
-            let choices = gtk::Box::new(gtk::Orientation::Vertical, 24);
-            choices.append(&open);
-            choices.append(
-                &adw::Clamp::builder()
-                    .maximum_size(400)
-                    .child(&recent)
-                    .build(),
-            );
-            adw::StatusPage::builder()
-                .title("Craft")
-                .child(&choices)
-                .build()
-        }
-
         /// Keeps the window in step with its tabs: their editors join its
         /// servers, unsaved changes are asked about before closing, and the
         /// page, the title and the actions follow them.
@@ -415,10 +381,12 @@ impl Window {
                     recent::add_file(&file);
                 }
                 // Unless another tab has been selected meanwhile.
-                let replaced = selected.filter(|selected| {
-                    visiting
-                        && win.current_tab().as_ref() == Some(selected)
-                        && selected.is_untouched()
+                // A new document, never typed in, gives way whenever.
+                let replaced = win.current_tab().filter(|current| {
+                    current.is_blank()
+                        || (visiting
+                            && selected.as_ref() == Some(current)
+                            && current.is_untouched())
                 });
                 win.add(&tab);
                 if let Some(replaced) = replaced {
@@ -629,12 +597,20 @@ impl Window {
     /// Opens `folder` as a project in a new window, unless this one has
     /// nothing open.
     pub fn open_project(&self, folder: &gio::File) {
-        let window = if self.project().is_none() && self.imp().tabs.n_pages() == 0 {
+        let reused = self.project().is_none() && self.tabs().all(|tab| tab.is_blank());
+        let window = if reused {
             self.clone()
         } else {
             Self::new(&self.application().expect("windows belong to the app"))
         };
         window.set_project(folder);
+        // The new documents the window opened on its own give way.
+        if reused {
+            let tabs = &self.imp().tabs;
+            for tab in self.tabs().filter(Tab::is_blank).collect::<Vec<_>>() {
+                tabs.close_page(&tabs.page(tab.widget()));
+            }
+        }
         window.present();
     }
 
@@ -838,8 +814,8 @@ impl Window {
         }
     }
 
-    /// Enables the actions that apply, and shows the welcome page while
-    /// there is nothing else to show.
+    /// Enables the actions that apply, and opens a new document while there
+    /// is nothing else to show.
     fn update_state(&self) {
         let imp = self.imp();
         let has_tabs = imp.tabs.n_pages() > 0;
@@ -856,8 +832,21 @@ impl Window {
         self.action_set_enabled("win.toggle-sidebar", has_sidebar);
         imp.sidebar_button.set_visible(has_sidebar);
         self.sidebar().set_pages(has_sidebar, has_project);
-        imp.stack
-            .set_visible_child_name(if has_sidebar { "tabs" } else { "welcome" });
+        if !has_sidebar {
+            // Later, as the last tab may be closing still, unless something
+            // has been opened meanwhile, or the window has been closed.
+            let win = self.downgrade();
+            glib::idle_add_local_once(move || {
+                let Some(win) = win.upgrade() else { return };
+                let imp = win.imp();
+                if imp.tabs.n_pages() == 0
+                    && imp.project.borrow().is_none()
+                    && win.application().is_some()
+                {
+                    win.new_file();
+                }
+            });
+        }
     }
 
     /// Enables the actions on text while the selected tab edits text, rather
@@ -1254,6 +1243,12 @@ impl Tab {
     /// opened, as a tab only looked at, as an image's always is.
     fn is_untouched(&self) -> bool {
         self.editor().is_none_or(Editor::is_untouched)
+    }
+
+    /// Whether this is a new document, never typed in: one that anything
+    /// opened may take the place of.
+    fn is_blank(&self) -> bool {
+        self.is_untitled() && self.is_untouched()
     }
 }
 
