@@ -510,6 +510,9 @@ impl Diff {
             if diff.imp().writing.replace(true) {
                 return;
             }
+            if action == Action::Discard {
+                window.hold_changes();
+            }
             let result = diff.write(&pick.changes, action).await;
             diff.imp().writing.set(false);
             if action == Action::Discard

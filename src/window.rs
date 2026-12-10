@@ -500,10 +500,19 @@ impl Window {
         }
     }
 
+    /// Has the editors hold off saying that their files changed on disk, as
+    /// git is about to change them, until [`Self::files_changed`].
+    pub fn hold_changes(&self) {
+        for editor in self.editors() {
+            editor.hold_changes();
+        }
+    }
+
     /// Takes up git's changing the files at `paths` on disk: the editors
     /// holding them as they were read them anew, unless that would lose
     /// edits, and the language servers hear of them, for what they find
-    /// wrong to be found anew.
+    /// wrong to be found anew. Editors held off saying their files changed
+    /// say so now, of those not read anew.
     pub fn files_changed(&self, paths: &[PathBuf]) {
         for editor in self.editors() {
             if editor
@@ -513,6 +522,7 @@ impl Window {
             {
                 editor.reload_if_clean();
             }
+            editor.release_changes();
         }
         self.imp().servers.files_changed(paths);
     }

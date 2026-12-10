@@ -320,6 +320,12 @@ impl Inner {
 
     /// Says that there is no work tree, `why`, offering to make one if `init`.
     fn show_none(&self, why: &str, init: bool) {
+        // Git's work done, with no work tree to say what it changed.
+        if self.touched.take().is_some()
+            && let Some(window) = self.window()
+        {
+            window.files_changed(&[]);
+        }
         self.top.take();
         self.monitor.take();
         self.none.set_description(Some(why));
@@ -508,6 +514,9 @@ impl Inner {
         }
         self.branches.popdown();
         if TOUCHING.contains(&what) {
+            if let Some(window) = self.window() {
+                window.hold_changes();
+            }
             let status = self.status.borrow();
             self.touched
                 .replace(Some((changed_paths(&status), status.commit.clone())));

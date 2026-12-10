@@ -98,6 +98,11 @@ mod imp {
         /// Whether the text was as on disk when the banner first said the
         /// file had changed, so that nothing would be lost in reloading it.
         pub(super) clean: Cell<bool>,
+        /// Whether git is at work on the files, so that the file's changing
+        /// waits to be taken up until git is done, as it may be read anew.
+        pub(super) holding: Cell<bool>,
+        /// Whether the file changed while held, to be taken up once not.
+        pub(super) held: Cell<bool>,
         /// Hides the cursor's position a moment after it last moved.
         position_timer: crate::ui::Timer,
     }
@@ -782,6 +787,12 @@ impl Editor {
             Err(err) if err.matches(gio::IOErrorEnum::NotFound) => true,
             Err(_) => return,
         };
+        // Git, at work, may have the text read anew once done, unedited as it
+        // is, so that saying the file changed would only flash.
+        if imp.holding.get() && !imp.banner.is_revealed() && !imp.buffer.is_modified() {
+            imp.held.set(true);
+            return;
+        }
         if !imp.banner.is_revealed() {
             imp.clean.set(!imp.buffer.is_modified());
         }
@@ -800,6 +811,23 @@ impl Editor {
         imp.banner.set_revealed(true);
     }
 
+    /// Holds off taking up the file's changing on disk while git is at work,
+    /// until [`Self::release_changes`].
+    pub fn hold_changes(&self) {
+        self.imp().holding.set(true);
+    }
+
+    /// Takes up the file's changing on disk while held, unless it has been
+    /// read anew since, as git is done.
+    pub fn release_changes(&self) {
+        let imp = self.imp();
+        imp.holding.set(false);
+        if imp.held.take() {
+            let editor = self.clone();
+            glib::spawn_future_local(async move { editor.changed().await });
+        }
+    }
+
     /// Reads the file anew, as git has changed it, unless that would lose
     /// edits not saved, or the file is gone.
     pub fn reload_if_clean(&self) {
@@ -810,6 +838,8 @@ impl Editor {
             !imp.buffer.is_modified()
         };
         if clean && self.file().query_exists(gio::Cancellable::NONE) {
+            // Read anew, the file's changing meanwhile needs no saying.
+            imp.held.set(false);
             let editor = self.clone();
             glib::spawn_future_local(async move { editor.reload().await });
         }
