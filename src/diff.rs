@@ -1,8 +1,8 @@
 //! A tab showing how a file has changed, as git says: from HEAD to the
 //! work tree, in hunks, the lines added and removed each on a colour of
 //! its own, faded while they are not staged. Its menu stages, unstages or
-//! discards the changes of the hunk clicked, or of the lines selected, or
-//! goes to them in their file.
+//! discards, once asked, the changes of the hunk clicked, or of the lines
+//! selected, or goes to them in their file.
 
 mod model;
 mod view;
@@ -15,7 +15,7 @@ use gtk::{gdk, gio, glib};
 
 use self::model::{Action, Check, Content, Row, Shown, Writes};
 use crate::git;
-use crate::ui::pop_up;
+use crate::ui::{confirm, display_name, pop_up};
 use crate::window::Window;
 
 /// Which work tree a diff is in, and where its file was before.
@@ -139,8 +139,8 @@ const COLORS: [(&str, &str, &str, Option<&str>); 3] = [
     ("hunk", "#77767b", "#9a9996", None),
 ];
 
-/// How opaque what is not staged is, as a dimmed label is in Adwaita.
-const FADED: f32 = 0.55;
+/// How opaque what is not staged is, as the git page's list has it too.
+const FADED: f32 = 0.35;
 
 /// The name of the tag for lines of `name`, faded if `faded`.
 fn tag_name(name: &str, faded: bool) -> String {
@@ -476,7 +476,7 @@ impl Diff {
     }
 
     /// Does `action` with the changes `pick` is of, unless the tab shows
-    /// others now.
+    /// others now, discarding them only once asked.
     fn act(&self, pick: Pick, action: Action) {
         let same =
             (self.imp().shown.borrow().as_ref()).is_some_and(|shown| shown.text == pick.text);
@@ -488,6 +488,15 @@ impl Diff {
             let Some(window) = diff.root().and_downcast::<Window>() else {
                 return;
             };
+            if action == Action::Discard {
+                let body = format!(
+                    "These changes to “{}” will be lost, staged or not.",
+                    display_name(&diff.file())
+                );
+                if !confirm(&window, "Discard Changes?", &body, "_Discard").await {
+                    return;
+                }
+            }
             if diff.imp().writing.replace(true) {
                 return;
             }

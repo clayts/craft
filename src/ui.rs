@@ -179,30 +179,10 @@ pub async fn confirm(
     dialog.choose_future(Some(widget)).await == "confirm"
 }
 
-/// The style of a button made with [`click_twice`], clicked once: a
-/// destructive button's.
-const ARMED: &str = "destructive-action";
-
-/// Makes `button` one to click twice: clicked, it turns red, and clicked
-/// again, it does `act`, unless the pointer has left it between, when it
-/// turns back. Not the focus, which a list takes from it as it is pressed.
-pub fn click_twice(button: &gtk::Button, act: impl Fn(&gtk::Button) + 'static) {
-    button.connect_clicked(move |button| {
-        if button.has_css_class(ARMED) {
-            button.remove_css_class(ARMED);
-            act(button);
-        } else {
-            button.add_css_class(ARMED);
-        }
-    });
-    let motion = gtk::EventControllerMotion::new();
-    motion.connect_leave(|motion| {
-        if let Some(button) = motion.widget() {
-            button.remove_css_class(ARMED);
-        }
-    });
-    button.add_controller(motion);
-}
+/// The icons of what stages changes, unstages them, and discards them.
+pub const STAGE_ICON: &str = "craft-stage-symbolic";
+pub const UNSTAGE_ICON: &str = "craft-unstage-symbolic";
+pub const DISCARD_ICON: &str = "craft-discard-symbolic";
 
 /// Shows all of `text`, a failure of `what`, such as a server, in a dialog
 /// over `parent`, to read or copy.

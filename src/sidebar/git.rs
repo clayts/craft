@@ -1,9 +1,9 @@
 //! The sidebar's page for git: the branch checked out, to switch from,
-//! fetching, pulling and pushing, buttons to stage every change, or discard
-//! it all, clicked twice, what has changed, by path, with how many
+//! fetching, pulling and pushing, buttons to stage every change, unstage
+//! it, or discard it, once asked, what has changed, by path, with how many
 //! characters, faded while not staged, to look at, or from its menu to
-//! stage, unstage, discard or go to, and a button to commit what is staged,
-//! asking for a message.
+//! stage, unstage, discard, once asked, or go to, and, while anything is
+//! staged, a button to commit it, asking for a message.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -19,7 +19,9 @@ use gtk::{gio, glib, pango};
 use crate::diff::Target;
 use crate::git::{self, Branch, Change, Count, Status};
 use crate::sidebar::listing::{self, list_item};
-use crate::ui::{Latest, Timer, click_twice, confirm, display_name, menu_on_click};
+use crate::ui::{
+    DISCARD_ICON, Latest, STAGE_ICON, Timer, UNSTAGE_ICON, confirm, display_name, menu_on_click,
+};
 use crate::window::Window;
 
 /// How long after git's own files change the page asks git again, so that a
@@ -156,7 +158,7 @@ impl Default for Git {
         let rows = gio::ListStore::new::<glib::BoxedAnyObject>();
         let changes = changes_page(&rows);
 
-        let (bulk, discard) = bulk();
+        let bulk = bulk();
         let (foot, commit) = foot();
         changes.set_vexpand(true);
 
@@ -201,12 +203,6 @@ impl Default for Git {
         }));
         let inner = &git.0;
         add_actions(inner);
-        if let Some(reset) = inner.actions.lookup_action("reset") {
-            reset
-                .bind_property("enabled", &discard, "sensitive")
-                .sync_create()
-                .build();
-        }
         // The branches are listed anew as they show.
         popover.connect_show(glib::clone!(
             #[weak]
@@ -395,13 +391,14 @@ impl Inner {
         let changed = repository && (state.staged || state.unstaged || state.conflicted);
         self.bulk.set_visible(changed);
         self.foot
-            .set_visible(changed || (repository && state.merging));
+            .set_visible(repository && (state.staged || state.merging));
         for name in self.actions.list_actions() {
             let enabled = !busy
                 && match name.as_str() {
                     "init" => !repository,
                     "commit" => repository && !state.conflicted && (state.staged || state.merging),
                     "stage-all" => repository && state.unstaged,
+                    "unstage-all" => repository && state.staged,
                     "stash" => repository && (state.staged || state.unstaged),
                     "reset" => {
                         repository
@@ -671,6 +668,71 @@ impl Inner {
         self.git("Stage", args.collect::<Vec<OsString>>(), |_| {});
     }
 
+    /// Unstages every change staged, but conflicts, which are not.
+    fn unstage_all(self: &Rc<Self>) {
+        let mut paths: Vec<OsString> = Vec::new();
+        for change in (self.status.borrow().changes.iter())
+            .filter(|change| !change.conflicted && change.staged != '.')
+        {
+            paths.push(change.path.clone().into_os_string());
+            paths.extend(change.from.clone().map(PathBuf::into_os_string));
+        }
+        if paths.is_empty() {
+            return;
+        }
+        let args = ["reset".into(), "--quiet".into(), "--".into()]
+            .into_iter()
+            .chain(paths);
+        self.git("Unstage", args.collect::<Vec<OsString>>(), |_| {});
+    }
+
+    /// Asks in a dialog, with `heading` and `body`, whether to discard
+    /// changes, and if so, does `discard`.
+    fn ask(
+        self: &Rc<Self>,
+        heading: &'static str,
+        body: String,
+        discard: impl FnOnce(&Rc<Self>) + 'static,
+    ) {
+        let Some(window) = self.window() else {
+            return;
+        };
+        let inner = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            if !confirm(&window, heading, &body, "_Discard").await {
+                return;
+            }
+            if let Some(inner) = inner.upgrade() {
+                discard(&inner);
+            }
+        });
+    }
+
+    /// Asks whether to discard the changes to the file at `path`, those not
+    /// staged alone if `unstaged`, and if so, discards them.
+    fn ask_discard(self: &Rc<Self>, path: &str, unstaged: bool) {
+        let Some(change) = self.change(path) else {
+            return;
+        };
+        let untracked =
+            change.unstaged == '?' || (!unstaged && matches!(change.staged, 'A' | 'R' | 'C'));
+        let body = if untracked {
+            format!("“{path}” will be moved to the trash.")
+        } else if unstaged {
+            format!("The changes to “{path}” that are not staged will be lost.")
+        } else {
+            format!("All changes to “{path}”, staged or not, will be lost.")
+        };
+        let path = path.to_owned();
+        self.ask("Discard Changes?", body, move |inner| {
+            if unstaged {
+                inner.discard_unstaged(&path);
+            } else {
+                inner.discard(&path);
+            }
+        });
+    }
+
     /// Discards the changes to the file at `path` that are not staged,
     /// keeping those that are: a file git does not track goes to the
     /// trash.
@@ -785,7 +847,7 @@ type ActivateWith = fn(&Rc<Inner>, &str);
 
 /// Adds the page's actions to `inner`'s group.
 fn add_actions(inner: &Rc<Inner>) {
-    let plain: [(&str, Activate); 11] = [
+    let plain: [(&str, Activate); 12] = [
         ("init", Inner::init),
         ("fetch", |inner| {
             inner.git("Fetch", ["fetch", "--all", "--prune", "--quiet"], |inner| {
@@ -798,6 +860,7 @@ fn add_actions(inner: &Rc<Inner>) {
         ("push", Inner::push),
         ("commit", Inner::commit),
         ("stage-all", Inner::stage_all),
+        ("unstage-all", Inner::unstage_all),
         ("stash", |inner| {
             let args = ["stash", "push", "--include-untracked", "--quiet"];
             inner.git("Stash", args, |inner| inner.toast("Changes stashed"));
@@ -809,7 +872,12 @@ fn add_actions(inner: &Rc<Inner>) {
             inner.git("Pop Stash", ["stash", "pop", "--quiet"], |_| {});
         }),
         ("drop-stash", Inner::drop_stash),
-        ("reset", Inner::reset),
+        ("reset", |inner| {
+            let body = "Every change, staged or not, will be lost, and untracked files \
+                        will be moved to the trash."
+                .to_owned();
+            inner.ask("Discard All Changes?", body, Inner::reset);
+        }),
     ];
     for (name, activate) in plain {
         let action = gio::SimpleAction::new(name, None);
@@ -824,8 +892,10 @@ fn add_actions(inner: &Rc<Inner>) {
         ("diff", |inner, path| inner.diff(path)),
         ("stage", |inner, path| inner.stage(path, false)),
         ("unstage", |inner, path| inner.stage(path, true)),
-        ("discard", Inner::discard),
-        ("discard-unstaged", Inner::discard_unstaged),
+        ("discard", |inner, path| inner.ask_discard(path, false)),
+        ("discard-unstaged", |inner, path| {
+            inner.ask_discard(path, true);
+        }),
         ("open", |inner, path| inner.open(path)),
         ("switch", |inner, branch| {
             inner.git("Switch Branch", ["switch", "--quiet", branch], |_| {});
@@ -937,21 +1007,20 @@ fn changes_page(rows: &gio::ListStore) -> gtk::Stack {
     changes
 }
 
-/// The buttons to stage every change, and to discard every change, clicked
-/// twice, side by side. Returns them, and the button to discard.
-fn bulk() -> (gtk::Box, gtk::Button) {
-    let stage = gtk::Button::builder()
-        .label("_Stage All")
-        .use_underline(true)
-        .action_name("git.stage-all")
-        .build();
-    let discard = gtk::Button::builder()
-        .label("_Discard All")
-        .use_underline(true)
-        .build();
-    click_twice(&discard, |discard| {
-        let _ = discard.activate_action("git.reset", None);
-    });
+/// The buttons to stage every change, to unstage every change, and to
+/// discard every change, in red, side by side.
+fn bulk() -> gtk::Box {
+    let button = |icon: &str, tooltip: &str, action: &str| {
+        gtk::Button::builder()
+            .icon_name(icon)
+            .tooltip_text(tooltip)
+            .action_name(action)
+            .build()
+    };
+    let stage = button(STAGE_ICON, "Stage All", "git.stage-all");
+    let unstage = button(UNSTAGE_ICON, "Unstage All", "git.unstage-all");
+    let discard = button(DISCARD_ICON, "Discard All", "git.reset");
+    discard.add_css_class("destructive-action");
     let bulk = gtk::Box::builder()
         .spacing(6)
         .homogeneous(true)
@@ -962,8 +1031,9 @@ fn bulk() -> (gtk::Box, gtk::Button) {
         .visible(false)
         .build();
     bulk.append(&stage);
+    bulk.append(&unstage);
     bulk.append(&discard);
-    (bulk, discard)
+    bulk
 }
 
 /// The foot of the page: the button to commit what is staged. Returns it
@@ -1499,9 +1569,9 @@ fn bind(item: &gtk::ListItem) {
     removed.set_visible(count.removed > 0);
     // What is not staged is faded.
     if *section == Section::Changes {
-        content.add_css_class("dim-label");
+        content.add_css_class("unstaged");
     } else {
-        content.remove_css_class("dim-label");
+        content.remove_css_class("unstaged");
     }
 }
 
