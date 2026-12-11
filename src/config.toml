@@ -79,13 +79,14 @@ glsl = [[["glsl_analyzer"], ["glslls", "--stdin"]]]
 go = [["gopls"]]
 groovy = [["groovy-language-server"]]
 haskell = [[["haskell-language-server-wrapper", "--lsp"], ["haskell-language-server", "--lsp"]]]
+# SuperHTML for what is wrong with the HTML itself, which the other leaves.
 html = [["vscode-html-language-server", "--stdio"], ["superhtml", "lsp"]]
 htmldjango = [["djlsp"]]
 java = [["jdtls"]]
 # TypeScript 7's own server, or else, as for older versions, vtsls.
 javascript = [[["tsc", "--lsp", "--stdio"], ["vtsls", "--stdio"], ["typescript-language-server", "--stdio"]]]
 javascriptreact = [[["tsc", "--lsp", "--stdio"], ["vtsls", "--stdio"], ["typescript-language-server", "--stdio"]]]
-json = [["vscode-json-language-server", "--stdio"], ["biome", "lsp-proxy"]]
+json = [["vscode-json-language-server", "--stdio"]]
 julia = [["julia", "--startup-file=no", "--history-file=no", "--quiet", "-e", "using LanguageServer; runserver()"]]
 kotlin = [[["kotlin-lsp", "--stdio"], ["kotlin-language-server"]]]
 latex = [["texlab"]]
@@ -144,6 +145,14 @@ zig = [["zls"]]
 # after its program.
 [settings]
 # rust-analyzer.rust-analyzer.check.command = "clippy"
+
+# What each server is told as it starts, its initialization options, as its
+# documentation gives them, in a table named after its program.
+[initialization]
+# Without these, the servers for HTML, CSS and JSON leave formatting to others.
+vscode-html-language-server = { provideFormatter = true }
+vscode-css-language-server = { provideFormatter = true }
+vscode-json-language-server = { provideFormatter = true }
 
 # How what servers pick out looks. A selector is a token type, or * for any,
 # then any modifiers, each after a dot; several, separated by commas, share a

@@ -93,6 +93,9 @@ pub struct Config {
     /// Each server's settings, as it documents them, by the name of its
     /// program.
     pub settings: BTreeMap<String, serde_json::Value>,
+    /// What each server is told as it starts, its initialization options, as
+    /// it documents them, by the name of its program.
+    pub initialization: BTreeMap<String, serde_json::Value>,
 }
 
 /// A language server: the command lines to run it with, the first found
@@ -127,8 +130,13 @@ impl Config {
     /// The settings of the server run as `program`, a name or a path, if
     /// there are any.
     pub fn settings(&self, program: &str) -> Option<&serde_json::Value> {
-        let name = Path::new(program).file_name()?.to_str()?;
-        self.settings.get(name)
+        self.settings.get(name(program)?)
+    }
+
+    /// The initialization options of the server run as `program`, a name or
+    /// a path, if there are any.
+    pub fn initialization(&self, program: &str) -> Option<&serde_json::Value> {
+        self.initialization.get(name(program)?)
     }
 
     /// How to indent in a file in `languages`, by identifiers that the
@@ -138,6 +146,11 @@ impl Config {
             .find_map(|language| self.indents.get(language).copied())
             .unwrap_or(self.indent)
     }
+}
+
+/// The name of `program`, a name or a path.
+fn name(program: &str) -> Option<&str> {
+    Path::new(program).file_name()?.to_str()
 }
 
 /// How to indent: with tabs, shown so many columns wide, or with spaces, so
@@ -477,6 +490,20 @@ mod tests {
             config.settings["nixd"]["nixd"]["formatting"]["command"][0],
             "nixfmt"
         );
+    }
+
+    #[test]
+    fn servers_format_html_css_and_json() {
+        let config = parse("initialization.taplo = { x = 1 }").unwrap();
+        for program in [
+            "vscode-html-language-server",
+            "/bin/vscode-json-language-server",
+        ] {
+            let options = config.initialization(program).unwrap();
+            assert_eq!(options["provideFormatter"], true);
+        }
+        assert_eq!(config.initialization("taplo").unwrap()["x"], 1);
+        assert!(config.initialization("gopls").is_none());
     }
 
     #[test]

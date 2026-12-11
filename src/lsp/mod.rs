@@ -468,10 +468,7 @@ mod tests {
         let index = |name| known.serving(name).unwrap().1[0];
         assert_eq!(index("c"), index("cpphdr"));
         assert_ne!(index("c"), index("objc"));
-        assert_eq!(
-            known.serving("json").unwrap().1[1],
-            known.serving("css").unwrap().1[1]
-        );
+        assert_eq!(index("css"), index("scss"));
     }
 
     #[test]
@@ -489,7 +486,7 @@ mod tests {
         );
         assert_eq!(needed("markdown", 1), &Vec::<Vec<Commands>>::new());
         assert_eq!(needed("rust", 0), &[Vec::<Commands>::new()]);
-        assert_eq!(needed("json", 1), &Vec::<Vec<Commands>>::new());
+        assert_eq!(needed("css", 1), &Vec::<Vec<Commands>>::new());
     }
 
     #[test]

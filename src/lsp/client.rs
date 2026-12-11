@@ -578,6 +578,7 @@ impl Client {
                 name: "Craft".to_owned(),
                 version: Some(env!("CARGO_PKG_VERSION").to_owned()),
             }),
+            initialization_options: config::get().initialization(self.name()).cloned(),
             ..Default::default()
         }
     }
