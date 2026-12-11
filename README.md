@@ -113,7 +113,7 @@ which the configuration names it, is in [`src/lsp/mod.rs`](src/lsp/mod.rs).
 | JSON                              | vscode-json-language-server          | Biome                         |
 | CSS                               | vscode-css-language-server           | Biome                         |
 | SCSS, Less                        | vscode-css-language-server           |                               |
-| HTML                              | vscode-html-language-server          |                               |
+| HTML                              | vscode-html-language-server          | SuperHTML                     |
 | Markdown                          | Marksman                             | rumdl                         |
 | Shell                             | bash-language-server                 | ShellCheck, run by the server |
 | Ruby, ERB                         | ruby-lsp or Solargraph               | RuboCop, run by ruby-lsp      |
@@ -179,9 +179,10 @@ What linters find wrong is underlined, as what servers find is, with their
 fixes among the code actions. Where underlines overlap, the worst shows: an
 error over a warning, a warning over information, and information over a hint,
 as each server says of what it finds. Linters format files that the language's
-server does not, as rumdl does Markdown, Ruff Python, and Biome JSON and CSS,
-once it is known not to. A linter not found is no error. Linters run by a server
-are run where they are installed, and clippy as Craft sets rust-analyzer to.
+server does not, as rumdl does Markdown, Ruff Python, Biome JSON and CSS, and
+SuperHTML HTML, once it is known not to. A linter not found is no error.
+Linters run by a server are run where they are installed, and clippy as Craft
+sets rust-analyzer to.
 
 ## Configuration
 

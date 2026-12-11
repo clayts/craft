@@ -128,6 +128,7 @@ const LINTERS: &[Server] = &[
             ("css", "css"),
         ],
     ),
+    linter(&[&["superhtml", "lsp"]], &[("html", "html")]),
     linter(
         &[&["tflint", "--langserver"]],
         &[("terraform", "terraform")],
