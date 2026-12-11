@@ -2,7 +2,8 @@
 //! the matches of what is typed into it, in the selected tab or, with Whole
 //! Project on, in every file of the project but those git ignores, and
 //! replaces them, one or all. Or, for a symbol picked by clicking it in the
-//! editor, it lists the symbol's references and renames it.
+//! editor, it lists the symbol's references, or its implementations, and
+//! renames it.
 
 pub mod scan;
 mod symbol;
@@ -58,6 +59,9 @@ mod imp {
         pub(super) all: gtk::CheckButton,
         /// How to find: the options, and Whole Project.
         pub(super) options: gtk::Box,
+        /// What to list of a symbol, in place of the options while one is
+        /// picked: its references or its implementations.
+        pub(super) kinds: adw::ToggleGroup,
         /// Whether to search every file of the project, rather than the
         /// selected tab's.
         pub(super) whole: gtk::ToggleButton,
@@ -371,6 +375,17 @@ impl Search {
             }
             options.append(&option);
         }
+        let kinds = &imp.kinds;
+        kinds.set_hexpand(true);
+        kinds.set_visible(false);
+        for (name, label) in [
+            (symbol::REFERENCES, "References"),
+            (symbol::IMPLEMENTATIONS, "Implementations"),
+        ] {
+            kinds.add(adw::Toggle::builder().name(name).label(label).build());
+        }
+        kinds.set_active_name(Some(symbol::REFERENCES));
+        kinds.connect_active_name_notify(calls(self, Self::list_symbol));
         // In a line of its own, lined up with the matches, which it counts.
         imp.status.set_xalign(0.0);
         imp.status.set_margin_start(8);
@@ -391,6 +406,7 @@ impl Search {
         fields.append(&imp.replacement);
         fields.append(&replaces);
         fields.append(options);
+        fields.append(kinds);
         fields.append(&imp.status);
         let page = gtk::Box::new(gtk::Orientation::Vertical, 0);
         page.append(&fields);
@@ -635,7 +651,7 @@ impl Search {
     fn rescan(&self) {
         let imp = self.imp();
         if self.has_symbol() {
-            self.find_references();
+            self.list_symbol();
             return;
         }
         self.stop();
@@ -745,7 +761,7 @@ impl Search {
         let imp = self.imp();
         imp.settling.stop();
         if self.has_symbol() {
-            self.find_references();
+            self.list_symbol();
             return;
         }
         let editor = imp.editor.borrow().clone();

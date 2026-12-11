@@ -1,5 +1,6 @@
 //! The project's file tree, loaded lazily and kept up to date, leaving out
-//! what git ignores. Each row has a menu to rename or trash its file.
+//! what git ignores. Each row has a menu to move or rename its file, or to
+//! trash it.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -11,8 +12,8 @@ use gtk::{gio, glib, pango};
 
 use crate::git;
 use crate::sidebar::listing::{self, list_item};
-use crate::ui::{display_name, menu_on_click, pop_up, prompt};
-use crate::window::Window;
+use crate::ui::{display_name, menu_on_click};
+use crate::window::{Window, moving};
 
 /// The file attributes the tree reads. `standard::name` is required for
 /// directory lists to resolve their children.
@@ -87,7 +88,7 @@ type Action = fn(&gio::FileInfo, &gtk::Widget);
 /// The actions of a row's menu, on the file it is for.
 fn actions(target: &Target) -> gio::SimpleActionGroup {
     let group = gio::SimpleActionGroup::new();
-    let actions: [(&str, Action); 2] = [("rename", rename), ("trash", trash)];
+    let actions: [(&str, Action); 2] = [("move", move_to), ("trash", trash)];
     for (name, f) in actions {
         let action = gio::SimpleAction::new(name, None);
         action.connect_activate(glib::clone!(
@@ -109,104 +110,245 @@ fn menu(target: &Target, row: &gtk::Widget) -> Option<gio::Menu> {
     let item = row.downcast_ref::<gtk::TreeExpander>()?.item()?;
     target.replace(Some((info(&item).clone(), row.clone())));
     let menu = gio::Menu::new();
-    menu.append(Some("_Rename…"), Some("tree.rename"));
+    menu.append(Some("_Move or Rename…"), Some("tree.move"));
     menu.append(Some("Move to _Trash"), Some("tree.trash"));
     Some(menu)
 }
 
-/// Asks for a new name for the file `info` is of, from its row, then renames
-/// it, and has its tabs edit it under that name.
-fn rename(info: &gio::FileInfo, row: &gtk::Widget) {
+/// Asks where to move the file `info` is of, from its row, and under what
+/// name, as a path from the project's folder, then moves it there, making
+/// the folders it goes into, and has its tabs edit it there, the language
+/// servers first updating what refers to it, such as imports, where they
+/// would and the dialog is left ticked to.
+fn move_to(info: &gio::FileInfo, row: &gtk::Widget) {
     let Some(win) = row.root().and_downcast::<Window>() else {
         return;
     };
+    let Some(root) = win.project() else {
+        return;
+    };
     let file = file(info);
-    let name = display_name(&file);
     let folder = info.file_type() == gio::FileType::Directory;
     let entry = gtk::Entry::builder()
-        .text(&name)
-        .width_chars(28)
+        .text(shown(&root, &file))
+        .activates_default(true)
+        .width_chars(32)
         .hexpand(true)
         .build();
-    let (popover, content, button) = prompt(&entry, "_Rename");
-    let heading = gtk::Label::builder()
-        .label(if folder {
-            "Rename Folder"
-        } else {
-            "Rename File"
-        })
-        .xalign(0.0)
-        .css_classes(["heading"])
+    let choose = gtk::Button::builder()
+        .icon_name("folder-open-symbolic")
+        .tooltip_text("Choose Folder")
         .build();
-    content.prepend(&heading);
+    let line = gtk::Box::builder().css_classes(["linked"]).build();
+    line.append(&entry);
+    line.append(&choose);
     let problem = gtk::Label::builder()
         .xalign(0.0)
         .wrap(true)
         .visible(false)
         .css_classes(["caption", "error"])
         .build();
+    let update = imports_check(&win, &file, folder);
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    content.append(&line);
     content.append(&problem);
+    content.append(&update);
+    let dialog = adw::AlertDialog::builder()
+        .heading(if folder {
+            "Move or Rename Folder"
+        } else {
+            "Move or Rename File"
+        })
+        .body(format!(
+            "Where “{}” goes, from the project's folder, and under what name",
+            display_name(&file)
+        ))
+        .extra_child(&content)
+        .build();
+    dialog.add_responses(&[("cancel", "_Cancel"), ("move", "_Rename")]);
+    dialog.set_response_appearance("move", adw::ResponseAppearance::Suggested);
+    dialog.set_default_response(Some("move"));
+    dialog.set_close_response("cancel");
+    dialog.set_response_enabled("move", false);
     entry.connect_changed(glib::clone!(
         #[strong]
         file,
+        #[strong]
+        root,
         #[weak]
-        button,
+        dialog,
         #[weak]
         problem,
-        #[strong]
-        name,
         move |entry| {
-            let text = entry.text();
-            let wrong = wrong_name(&file, &text);
-            problem.set_label(wrong.unwrap_or_default());
-            problem.set_visible(wrong.is_some());
-            button.set_sensitive(wrong.is_none() && !text.is_empty() && text != name);
+            let target = destination(&root, &file, &entry.text());
+            check_place(&dialog, &problem, &file, target.as_ref(), folder);
         }
     ));
-    button.connect_clicked(glib::clone!(
+    choose.connect_clicked(glib::clone!(
         #[strong]
         file,
+        #[strong]
+        root,
         #[weak]
         entry,
         #[weak]
-        popover,
-        move |_| {
-            let text = entry.text();
-            popover.popdown();
-            let (file, win) = (file.clone(), win.clone());
-            glib::spawn_future_local(async move {
-                match file
-                    .set_display_name_future(&text, glib::Priority::DEFAULT)
-                    .await
-                {
-                    Ok(new) => win.moved(&file, &new),
-                    Err(err) => win.report("rename", &file, &err),
-                }
-            });
-        }
+        win,
+        move |_| choose_folder(&win, &entry, &root, &file)
     ));
-    pop_up(&popover, row);
-    // The name but for its extension selected, to be typed over.
-    let stem = match name.rfind('.') {
-        Some(dot) if dot > 0 && !folder => name[..dot].chars().count(),
-        _ => name.chars().count(),
-    };
-    entry.grab_focus();
-    entry.select_region(0, i32::try_from(stem).unwrap_or(-1));
+    dialog.connect_response(
+        Some("move"),
+        glib::clone!(
+            #[strong]
+            file,
+            #[weak]
+            entry,
+            #[weak]
+            update,
+            #[weak]
+            win,
+            move |_, _| {
+                let Some(target) = destination(&root, &file, &entry.text()) else {
+                    return;
+                };
+                let update = update.get_visible() && update.is_active();
+                let (file, win) = (file.clone(), win.clone());
+                glib::spawn_future_local(async move {
+                    moving::relocate(&win, &file, &target, folder, update).await;
+                });
+            }
+        ),
+    );
+    select_name(&entry, folder);
+    dialog.present(Some(&win));
 }
 
-/// What is wrong with `name` as a new name for `file`, if anything.
-fn wrong_name(file: &gio::File, name: &str) -> Option<&'static str> {
-    if name.contains('/') {
-        Some("Names cannot contain “/”")
-    } else if name == "." || name == ".." {
-        Some("“.” and “..” are taken")
-    } else if !name.is_empty()
-        && *name != *display_name(file)
-        && (file.parent())
-            .is_some_and(|parent| parent.child(name).query_exists(gio::Cancellable::NONE))
-    {
-        Some("There is already a file of that name")
+/// Shows what is wrong with moving `file`, or folder if `folder`, to
+/// `target`, if anything, in `problem`, and has `dialog` move it, or rename
+/// it, should it stay in its folder, if it would.
+fn check_place(
+    dialog: &adw::AlertDialog,
+    problem: &gtk::Label,
+    file: &gio::File,
+    target: Option<&gio::File>,
+    folder: bool,
+) {
+    let wrong = target.and_then(|target| wrong_place(file, target, folder));
+    problem.set_label(wrong.unwrap_or_default());
+    problem.set_visible(wrong.is_some());
+    let renames = (target.and_then(gio::File::parent))
+        .zip(file.parent())
+        .is_some_and(|(to, from)| to.equal(&from));
+    dialog.set_response_label("move", if renames { "_Rename" } else { "_Move" });
+    let moves = target.is_some_and(|target| !target.equal(file));
+    dialog.set_response_enabled("move", moves && wrong.is_none());
+}
+
+/// Asks for a folder to move `file` into, keeping its name, starting from
+/// the one that `entry` says, should it be there yet, or else the one it is
+/// in, and has `entry` say the folder chosen, from the folder `root`.
+fn choose_folder(win: &Window, entry: &gtk::Entry, root: &gio::File, file: &gio::File) {
+    let target = destination(root, file, &entry.text());
+    let start = (target.and_then(|target| target.parent()))
+        .filter(|folder| folder.query_exists(gio::Cancellable::NONE))
+        .or_else(|| file.parent());
+    let chooser = gtk::FileDialog::builder()
+        .title("Choose Folder")
+        .accept_label("_Choose")
+        .modal(true)
+        .build();
+    if let Some(start) = start {
+        chooser.set_initial_folder(Some(&start));
+    }
+    let (win, entry, root, file) = (win.clone(), entry.clone(), root.clone(), file.clone());
+    glib::spawn_future_local(async move {
+        if let Ok(chosen) = chooser.select_folder_future(Some(&win)).await
+            && let Some(name) = file.basename()
+        {
+            entry.set_text(&shown(&root, &chosen.child(name)));
+        }
+    });
+}
+
+/// Selects the name at the end of the path `entry` has, but for its
+/// extension, unless of a `folder`, to be typed over, once its dialog has
+/// given it the focus, selecting the whole of it.
+fn select_name(entry: &gtk::Entry, folder: bool) {
+    let (start, end) = stem(&entry.text(), folder);
+    let focus = gtk::EventControllerFocus::new();
+    focus.connect_enter(move |focus| {
+        let Some(entry) = focus.widget().and_downcast::<gtk::Entry>() else {
+            return;
+        };
+        // Let go of once done, but not while it is calling this.
+        let focus = focus.clone();
+        glib::idle_add_local_once(move || {
+            entry.remove_controller(&focus);
+            entry.select_region(start, end);
+        });
+    });
+    entry.add_controller(focus);
+}
+
+/// Where in `path`, in characters, the name of the file at its end starts,
+/// and where it ends, but for an extension, unless of a `folder`.
+fn stem(path: &str, folder: bool) -> (i32, i32) {
+    let start = path.rfind('/').map_or(0, |slash| slash + 1);
+    let name = &path[start..];
+    let end = match name.rfind('.') {
+        Some(dot) if dot > 0 && !folder => start + dot,
+        _ => path.len(),
+    };
+    let chars = |bytes: usize| i32::try_from(path[..bytes].chars().count()).unwrap_or(-1);
+    (chars(start), chars(end))
+}
+
+/// A tickbox for the language servers to update what refers to `file`, or
+/// folder if `folder`, such as imports, as it is renamed or moved: ticked,
+/// and shown only should a server running for `win`'s project do so.
+fn imports_check(win: &Window, file: &gio::File, folder: bool) -> gtk::CheckButton {
+    gtk::CheckButton::builder()
+        .label("_Update imports")
+        .use_underline(true)
+        .active(true)
+        .visible(moving::updates_imports(win, file, folder))
+        .build()
+}
+
+/// `file`'s path, from the folder `root` if it is in it.
+fn shown(root: &gio::File, file: &gio::File) -> String {
+    (root.relative_path(file).or_else(|| file.path())).map_or_else(
+        || file.uri().into(),
+        |path| path.to_string_lossy().into_owned(),
+    )
+}
+
+/// Where `text` says to move `file` to: a path from the folder `root`, or
+/// from the home folder after `~/`, or else from the top, if it starts with
+/// `/`, keeping the file's name if it ends in `/`, as a folder to move it
+/// into.
+fn destination(root: &gio::File, file: &gio::File, text: &str) -> Option<gio::File> {
+    let text = text.trim();
+    if text.is_empty() {
+        return None;
+    }
+    let place = match text.strip_prefix("~/") {
+        Some(rest) => gio::File::for_path(glib::home_dir()).resolve_relative_path(rest),
+        None => root.resolve_relative_path(text),
+    };
+    if text.ends_with('/') {
+        Some(place.child(file.basename()?))
+    } else {
+        Some(place)
+    }
+}
+
+/// What is wrong with moving `file`, or folder if `folder`, to `target`, if
+/// anything.
+fn wrong_place(file: &gio::File, target: &gio::File, folder: bool) -> Option<&'static str> {
+    if folder && target.has_prefix(file) {
+        Some("A folder cannot go into itself")
+    } else if !target.equal(file) && target.query_exists(gio::Cancellable::NONE) {
+        Some("There is already a file there")
     } else {
         None
     }
@@ -561,8 +703,11 @@ mod tests {
     use std::fs;
 
     use gtk::gio;
+    use gtk::prelude::*;
 
-    use super::{BY_END, BY_KIND, BY_LANGUAGE, BY_NAME, BY_START, bundled, wrong_name};
+    use super::{
+        BY_END, BY_KIND, BY_LANGUAGE, BY_NAME, BY_START, bundled, destination, stem, wrong_place,
+    };
 
     /// Icons the tables name that are the icon theme's, not Builder's.
     const THEME: &[&str] = &["format-indent-more-symbolic"];
@@ -581,19 +726,40 @@ mod tests {
     }
 
     #[test]
-    fn new_names_must_be_free_and_plain() {
-        let root = std::env::temp_dir().join(format!("craft-rename-{}", std::process::id()));
-        fs::create_dir_all(&root).unwrap();
-        for name in ["main.rs", "helper.rs"] {
+    fn places_are_paths_from_the_project_to_where_nothing_is() {
+        let root = std::env::temp_dir().join(format!("craft-move-{}", std::process::id()));
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::create_dir_all(root.join("lib")).unwrap();
+        for name in ["src/main.rs", "src/helper.rs"] {
             fs::write(root.join(name), "").unwrap();
         }
-        let file = gio::File::for_path(root.join("main.rs"));
-        assert_eq!(wrong_name(&file, ""), None);
-        assert_eq!(wrong_name(&file, "main.rs"), None);
-        assert_eq!(wrong_name(&file, "app.rs"), None);
-        assert!(wrong_name(&file, "helper.rs").is_some());
-        assert!(wrong_name(&file, "src/app.rs").is_some());
-        assert!(wrong_name(&file, "..").is_some());
+        let project = gio::File::for_path(&root);
+        let file = gio::File::for_path(root.join("src/main.rs"));
+        let to = |text| destination(&project, &file, text).and_then(|file| file.path());
+        assert_eq!(to(" "), None);
+        assert_eq!(to("src/app.rs"), Some(root.join("src/app.rs")));
+        assert_eq!(to("src/../main.rs"), Some(root.join("main.rs")));
+        assert_eq!(to("/elsewhere/main.rs"), Some("/elsewhere/main.rs".into()));
+        // Into a folder, keeping its name.
+        assert_eq!(to("lib/"), Some(root.join("lib/main.rs")));
+        let wrong = |from: &gio::File, text, folder| {
+            wrong_place(from, &destination(&project, from, text).unwrap(), folder)
+        };
+        assert_eq!(wrong(&file, "src/main.rs", false), None);
+        assert_eq!(wrong(&file, "lib/new/main.rs", false), None);
+        assert!(wrong(&file, "src/helper.rs", false).is_some());
+        let lib = gio::File::for_path(root.join("lib"));
+        assert!(wrong(&lib, "lib/inner", true).is_some());
+        assert_eq!(wrong(&lib, "src/lib", true), None);
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn names_are_selected_but_for_their_extensions() {
+        assert_eq!(stem("src/main.rs", false), (4, 8));
+        assert_eq!(stem("main.rs", false), (0, 4));
+        assert_eq!(stem("src/.envrc", false), (4, 10));
+        assert_eq!(stem("src/lib.d", true), (4, 9));
+        assert_eq!(stem("é/ü.rs", false), (2, 3));
     }
 }

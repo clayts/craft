@@ -28,7 +28,8 @@ use lsp_types::{
     CodeActionLiteralSupport, CompletionClientCapabilities, CompletionItemCapability,
     CompletionItemCapabilityResolveSupport, ConfigurationParams, Diagnostic,
     DiagnosticClientCapabilities, DiagnosticWorkspaceClientCapabilities,
-    DynamicRegistrationClientCapabilities, GeneralClientCapabilities, GotoCapability,
+    DynamicRegistrationClientCapabilities, FileOperationPatternKind,
+    FileOperationRegistrationOptions, GeneralClientCapabilities, GotoCapability,
     HoverClientCapabilities, InitializeParams, MarkupKind, MessageType, NumberOrString,
     ParameterInformationSettings, PositionEncodingKind, ProgressParams, ProgressParamsValue,
     PublishDiagnosticsClientCapabilities, PublishDiagnosticsParams, RegistrationParams,
@@ -39,7 +40,7 @@ use lsp_types::{
     SignatureHelpClientCapabilities, SignatureInformationSettings, TextDocumentClientCapabilities,
     TextDocumentSyncClientCapabilities, TokenFormat, UnregistrationParams, Uri,
     WindowClientCapabilities, WorkDoneProgress, WorkspaceClientCapabilities, WorkspaceEdit,
-    WorkspaceEditClientCapabilities, WorkspaceFolder,
+    WorkspaceEditClientCapabilities, WorkspaceFileOperationsClientCapabilities, WorkspaceFolder,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -338,6 +339,35 @@ impl Client {
         Some(Rc::new(capabilities))
     }
 
+    /// Whether the server, while it is running, takes part in renaming or
+    /// moving the file at `uri`, or folder if `folder`, as it started saying
+    /// or has since registered: in `workspace/willRenameFiles`, giving edits
+    /// to make first, such as to imports, or `workspace/didRenameFiles`,
+    /// hearing of it after, as `method` says.
+    pub(super) fn renames(&self, method: &str, uri: &Uri, folder: bool) -> bool {
+        let State::Running(started) = &*self.state.borrow() else {
+            return false;
+        };
+        let operations = (started.workspace.as_ref()).and_then(|workspace| {
+            let operations = workspace.file_operations.as_ref()?;
+            match method {
+                request::WillRenameFiles::METHOD => operations.will_rename.clone(),
+                notification::DidRenameFiles::METHOD => operations.did_rename.clone(),
+                _ => None,
+            }
+        });
+        let registrations = self.registrations.borrow();
+        let registered = (registrations.iter())
+            .filter(|registration| registration.method == method)
+            .filter_map(|registration| {
+                FileOperationRegistrationOptions::deserialize(&registration.options).ok()
+            });
+        let path = gio::File::for_uri(uri.as_str()).path();
+        let path = path.as_ref().map(|path| path.to_string_lossy());
+        (operations.into_iter().chain(registered))
+            .any(|options| covers(&options, uri, path.as_deref(), folder))
+    }
+
     /// Counts changes to the server's capabilities, for what keeps those of
     /// [`capabilities_for`](Self::capabilities_for) to know when they are no
     /// longer current.
@@ -566,6 +596,12 @@ impl Client {
                     }),
                     diagnostic: Some(DiagnosticWorkspaceClientCapabilities {
                         refresh_support: Some(true),
+                    }),
+                    file_operations: Some(WorkspaceFileOperationsClientCapabilities {
+                        dynamic_registration: Some(true),
+                        will_rename: Some(true),
+                        did_rename: Some(true),
+                        ..Default::default()
                     }),
                     ..Default::default()
                 }),
@@ -1160,6 +1196,37 @@ impl Pattern {
     }
 }
 
+/// Whether the file at `uri`, whose path is `path`, or folder if `folder`,
+/// is among those `options` are for.
+fn covers(
+    options: &FileOperationRegistrationOptions,
+    uri: &Uri,
+    path: Option<&str>,
+    folder: bool,
+) -> bool {
+    let Some(path) = path else {
+        return false;
+    };
+    (options.filters.iter()).any(|filter| {
+        let pattern = &filter.pattern;
+        let kind = if folder {
+            FileOperationPatternKind::Folder
+        } else {
+            FileOperationPatternKind::File
+        };
+        let ignore_case = (pattern.options.as_ref()).and_then(|options| options.ignore_case);
+        let matches = if ignore_case == Some(true) {
+            Pattern::Glob(pattern.glob.to_lowercase()).matches(&path.to_lowercase())
+        } else {
+            Pattern::Glob(pattern.glob.clone()).matches(path)
+        };
+        (filter.scheme.as_deref())
+            .is_none_or(|own| uri.scheme().is_some_and(|scheme| scheme.as_str() == own))
+            && pattern.matches.as_ref().is_none_or(|own| *own == kind)
+            && matches
+    })
+}
+
 /// Whether `path` matches the glob `pattern`, in which `*` stands for any
 /// characters within a folder's name or a file's, `**` for any folders,
 /// `?` for any character, `{a,b}` for either, and `[ab]` for one of those,
@@ -1563,6 +1630,38 @@ mod tests {
             serde_json::json!({ "documentSelector": [] }),
         );
         assert!(!none.is_for("python", &file));
+    }
+
+    #[test]
+    fn file_operations_are_for_the_files_and_folders_they_filter() {
+        let options: FileOperationRegistrationOptions = serde_json::from_value(serde_json::json!({
+            "filters": [
+                { "scheme": "file", "pattern": { "glob": "**/*.rs", "matches": "file" } },
+                { "scheme": "file", "pattern": { "glob": "**", "matches": "folder" } },
+                { "pattern": { "glob": "*.TS", "options": { "ignoreCase": true } } },
+            ]
+        }))
+        .unwrap();
+        let covered = |options: &FileOperationRegistrationOptions, at: &str, folder| {
+            let at = uri(at);
+            let path = gio::File::for_uri(at.as_str()).path().unwrap();
+            covers(options, &at, Some(&path.to_string_lossy()), folder)
+        };
+        assert!(covered(&options, "file:///home/a/b.rs", false));
+        assert!(!covered(&options, "file:///home/a/b.py", false));
+        // Any folder.
+        assert!(covered(&options, "file:///home/a", true));
+        // By its name, in any case, and as a file or a folder.
+        assert!(covered(&options, "file:///home/a/b.ts", false));
+        assert!(covered(&options, "file:///home/a/b.ts", true));
+        // A filter for files leaves out a folder named as they are.
+        let files = FileOperationRegistrationOptions {
+            filters: options.filters[..1].to_vec(),
+        };
+        assert!(!covered(&files, "file:///home/a.rs", true));
+        // As one for a scheme does what is elsewhere.
+        let elsewhere = uri("sftp://host/home/a.rs");
+        assert!(!covers(&files, &elsewhere, Some("/home/a.rs"), false));
     }
 
     #[test]

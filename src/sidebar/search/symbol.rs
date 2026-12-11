@@ -1,9 +1,11 @@
 //! The find page's symbol mode: a symbol picked by clicking it in the
-//! editor, whose references, as its language server finds them, the page
-//! lists in place of matches, and which Replace renames.
+//! editor, whose references, or implementations, as its language server
+//! finds them, the page lists in place of matches, and which Replace renames.
 
 use std::collections::{BTreeMap, HashMap};
+use std::future::Future;
 use std::path::PathBuf;
+use std::pin::Pin;
 
 use adw::prelude::*;
 use adw::subclass::prelude::*;
@@ -16,6 +18,14 @@ use super::{Search, show_error};
 use crate::editor::Editor;
 use crate::lsp::{Document, Encoding};
 use crate::sidebar::listing;
+
+/// The names of what the page can list of a symbol: where it is used, and
+/// where it is implemented, such as an interface or one of its methods.
+pub(super) const REFERENCES: &str = "references";
+pub(super) const IMPLEMENTATIONS: &str = "implementations";
+
+/// The places a symbol's server finds, as it finds them.
+type Finding = Pin<Box<dyn Future<Output = Vec<Location>>>>;
 
 /// A symbol whose references the page lists in place of matches, picked by
 /// clicking it in an editor.
@@ -110,11 +120,19 @@ impl Search {
     }
 
     /// Lists the references of the symbol `name`, starting at `start` in
-    /// `editor`, in place of matches. All is ticked, as Replace renames it
-    /// everywhere, and the field shows it, for what is found, until it goes.
+    /// `editor`, in place of matches, or its implementations, where its
+    /// server finds them, should they be picked instead. All is ticked, as
+    /// Replace renames it everywhere, and the field shows it, for what is
+    /// found, until it goes.
     pub(super) fn take_symbol(&self, editor: &Editor, start: &gtk::TextIter, name: String) {
         let imp = self.imp();
         self.set_picking(false);
+        // References first, as before a symbol is picked, so as to list
+        // nothing yet.
+        imp.kinds.set_active_name(Some(REFERENCES));
+        if let Some(implementations) = imp.kinds.toggle_by_name(IMPLEMENTATIONS) {
+            implementations.set_enabled(editor.serving(Document::finds_implementations).is_some());
+        }
         let (text, all) = (imp.entry.text(), imp.all.is_active());
         // Nothing to highlight in the text, as references are not matches.
         imp.settings.set_search_text(None);
@@ -129,10 +147,11 @@ impl Search {
             all,
         }));
         imp.entry.set_sensitive(false);
-        imp.options.set_sensitive(false);
+        imp.options.set_visible(false);
+        imp.kinds.set_visible(true);
         imp.all.set_active(true);
         imp.all.set_sensitive(false);
-        self.find_references();
+        self.list_symbol();
         // To type its new name.
         imp.replacement.grab_focus();
         imp.replacement.select_region(0, -1);
@@ -149,7 +168,8 @@ impl Search {
             return;
         };
         imp.entry.set_sensitive(true);
-        imp.options.set_sensitive(true);
+        imp.kinds.set_visible(false);
+        imp.options.set_visible(true);
         imp.all.set_active(symbol.all);
         imp.entry.set_text(&symbol.text);
         drop(symbol);
@@ -160,16 +180,25 @@ impl Search {
 
     /// Lists the symbol's references, as its server finds them, and where it
     /// is defined and where it was picked, should the server leave those out
-    /// of them, as servers leave out a definition picked there, with their
-    /// lines' text, or lets it go, should its tab have closed.
-    pub(super) fn find_references(&self) {
+    /// of them, as servers leave out a definition picked there, or else its
+    /// implementations, as the page says, with their lines' text, or lets it
+    /// go, should its tab have closed.
+    pub(super) fn list_symbol(&self) {
         let imp = self.imp();
+        let implementations = imp.kinds.active_name().as_deref() == Some(IMPLEMENTATIONS);
         let lookup = {
             let symbol = imp.symbol.borrow();
             let Some(symbol) = symbol.as_ref() else {
                 return;
             };
             symbol.editor.upgrade().map(|editor| {
+                if implementations {
+                    return (editor.serving(Document::finds_implementations)).map(|document| {
+                        let at = editor.buffer().iter_at_mark(&symbol.mark);
+                        let request: Finding = Box::pin(document.implementations(&at));
+                        (request, document.encoding())
+                    });
+                }
                 (editor.serving(Document::finds_symbols)).map(|document| {
                     let at = editor.buffer().iter_at_mark(&symbol.mark);
                     let (references, definitions) =
@@ -183,12 +212,12 @@ impl Search {
                         uri: document.uri().clone(),
                         range: Range::new(encoding.position(&at), encoding.position(&end)),
                     };
-                    let request = async move {
+                    let request: Finding = Box::pin(async move {
                         let (references, mut definitions) =
                             futures_util::future::join(references, definitions).await;
                         definitions.push(picked);
                         with_definitions(references.unwrap_or_default(), definitions)
-                    };
+                    });
                     (request, document.encoding())
                 })
             })
@@ -274,30 +303,39 @@ impl Search {
             if renamed {
                 imp.entry.set_text(&name);
             }
-            search.find_references();
+            search.list_symbol();
         });
     }
 
-    /// Shows how the search for the symbol `name`'s references stands: how
-    /// many there are, which is selected, and whether Replace can rename it.
+    /// Shows how the search for the symbol `name`'s references, or
+    /// implementations, stands: how many there are, which is selected, and
+    /// whether Replace can rename it.
     pub(super) fn refresh_symbol(&self, name: &str) {
         let imp = self.imp();
-        let (references, files) = imp.counts.get();
+        let (found, files) = imp.counts.get();
+        let (one, many) = if imp.kinds.active_name().as_deref() == Some(IMPLEMENTATIONS) {
+            ("implementation", "implementations")
+        } else {
+            ("reference", "references")
+        };
         let new = imp.replacement.text();
         let new = new.trim();
         show_error(&imp.replacement, None);
         let busy = imp.looking.get() || imp.renaming.get();
+        // A symbol with no references found, not even where it was picked,
+        // has no server to rename it, while one may have no implementations.
+        let renames = found > 0 || one == "implementation";
         imp.replace
-            .set_sensitive(!busy && references > 0 && !new.is_empty() && new != name);
-        let label = match (references, files) {
+            .set_sensitive(!busy && renames && !new.is_empty() && new != name);
+        let label = match (found, files) {
             _ if imp.renaming.get() => "Renaming…".to_owned(),
-            _ if imp.looking.get() => "Finding references…".to_owned(),
-            (0, _) => "No references".to_owned(),
+            _ if imp.looking.get() => format!("Finding {many}…"),
+            (0, _) => format!("No {many}"),
             _ => match self.selected() {
-                Some(selected) => format!("{selected} of {references}"),
-                None if references == 1 => "1 reference".to_owned(),
-                None if files > 1 => format!("{references} references in {files} files"),
-                None => format!("{references} references"),
+                Some(selected) => format!("{selected} of {found}"),
+                None if found == 1 => format!("1 {one}"),
+                None if files > 1 => format!("{found} {many} in {files} files"),
+                None => format!("{found} {many}"),
             },
         };
         imp.status.set_label(&label);

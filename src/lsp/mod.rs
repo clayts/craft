@@ -24,13 +24,17 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::LazyLock;
 
+use std::future::Future;
+
 use futures_util::FutureExt;
-use futures_util::future::{LocalBoxFuture, Shared};
+use futures_util::future::{LocalBoxFuture, Shared, join_all};
 use gtk::prelude::*;
 use gtk::{gio, glib};
-use lsp_types::notification::DidChangeWatchedFiles;
+use lsp_types::notification::{DidChangeWatchedFiles, DidRenameFiles, Notification};
+use lsp_types::request::{Request, WillRenameFiles};
 use lsp_types::{
-    Diagnostic, DiagnosticSeverity, DidChangeWatchedFilesParams, FileChangeType, FileEvent, Uri,
+    Diagnostic, DiagnosticSeverity, DidChangeWatchedFilesParams, FileChangeType, FileEvent,
+    FileRename, RenameFilesParams, Uri, WorkspaceEdit,
 };
 
 pub use actions::{Action, Origin, apply_edits, replace_all};
@@ -383,6 +387,62 @@ impl Servers {
         }
     }
 
+    /// Whether a server running for the project would update what refers to
+    /// the file `file`, or folder if `folder`, such as imports, were it
+    /// renamed or moved.
+    pub fn update_imports(&self, file: &gio::File, folder: bool) -> bool {
+        let uri = uri(file);
+        (self.running()).any(|client| client.renames(WillRenameFiles::METHOD, &uri, folder))
+    }
+
+    /// The edits that the servers running for the project would have made to
+    /// what refers to the file `old`, or folder if `folder`, such as imports,
+    /// before it is renamed or moved to `new`, each with the server it comes
+    /// from.
+    pub fn will_rename(
+        &self,
+        old: &gio::File,
+        new: &gio::File,
+        folder: bool,
+    ) -> impl Future<Output = Vec<(WorkspaceEdit, Origin)>> + use<> {
+        let (params, uri) = renaming(old, new);
+        let asking = (self.running())
+            .filter(|client| client.renames(WillRenameFiles::METHOD, &uri, folder))
+            .map(|client| {
+                let params = params.clone();
+                async move {
+                    let edit = (client.request::<WillRenameFiles>(params).await).ok()??;
+                    Some((edit, Origin::new(&client)))
+                }
+            });
+        let asking: Vec<_> = asking.collect();
+        async move { join_all(asking).await.into_iter().flatten().collect() }
+    }
+
+    /// Tells the servers running for the project that the file `old`, or
+    /// folder if `folder`, has been renamed or moved to `new`: those that
+    /// would hear of it, and those that watch files, as it is gone from
+    /// where it was and is where it is.
+    pub fn did_rename(&self, old: &gio::File, new: &gio::File, folder: bool) {
+        let (params, uri) = renaming(old, new);
+        for client in self.running() {
+            if client.renames(DidRenameFiles::METHOD, &uri, folder) {
+                client.notify::<DidRenameFiles>(params.clone());
+            }
+        }
+        let paths = [old.path(), new.path()];
+        self.files_changed(&paths.into_iter().flatten().collect::<Vec<_>>());
+    }
+
+    /// The clients of the servers that are running, having started.
+    fn running(&self) -> impl Iterator<Item = Rc<Client>> + use<> {
+        let clients = self.clients.borrow();
+        let running = (clients.values())
+            .filter(|client| !client.is_stopped() && client.capabilities().is_some())
+            .cloned();
+        running.collect::<Vec<_>>().into_iter()
+    }
+
     /// Shuts every server down, keeping the application running until they
     /// have exited. What they said goes with them.
     pub fn shutdown(&self) {
@@ -406,6 +466,16 @@ pub fn severity(diagnostic: &Diagnostic) -> DiagnosticSeverity {
 /// `file`'s URI, as servers take it.
 fn uri(file: &gio::File) -> Uri {
     file.uri().parse().expect("GIO produces valid URIs")
+}
+
+/// What to tell servers of renaming or moving `old` to `new`, and the URI of
+/// `old`.
+fn renaming(old: &gio::File, new: &gio::File) -> (RenameFilesParams, Uri) {
+    let file = FileRename {
+        old_uri: old.uri().into(),
+        new_uri: new.uri().into(),
+    };
+    (RenameFilesParams { files: vec![file] }, uri(old))
 }
 
 #[cfg(test)]

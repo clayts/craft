@@ -3,6 +3,7 @@
 
 pub mod edits;
 pub mod goto;
+pub mod moving;
 pub mod quick_open;
 pub mod recent;
 pub mod references;
