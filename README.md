@@ -90,7 +90,6 @@ Shortcuts that no menu shows:
 | Ctrl+W                            | Close tab                  |
 | Ctrl+Q                            | Quit                       |
 | Ctrl+click                        | Go to definition           |
-| Ctrl+R                            | Rename symbol              |
 | Ctrl+/                            | Comment or uncomment       |
 | Ctrl+G, Ctrl+Shift+G              | Next, previous match       |
 | Ctrl+C, Ctrl+X, with no selection | Copy, cut the line         |
@@ -190,14 +189,14 @@ found. rust-analyzer runs clippy where its settings say to, as `settings` in
 the configuration shows.
 
 Where a file's servers do so, the menu goes to a definition, or to that of a
-type, finds references and implementations, and formats the file, or only what
-is selected. As the cursor rests on a name, its other uses in the file are
+type, finds references and implementations, every one, listed in the find page
+until something else is typed there, renames, and formats the file, or only
+what is selected. As the cursor rests on a name, its other uses in the file are
 shaded, and growing the selection takes in the syntax around it, a step at a
-time, which shrinking it undoes. Find Symbol lists, in the find page, the
-references of the name at the cursor, or its implementations, and Replace there
-renames it. Moving or renaming a file or folder, from its menu in the file tree,
-has the servers update what refers to it, such as imports, where one running
-would and the dialog is left ticked to, leaving the files they change unsaved.
+time, which shrinking it undoes. Moving or renaming a file or folder, from its
+menu in the file tree, has the servers update what refers to it, such as
+imports, where one running would and the dialog is left ticked to, leaving the
+files they change unsaved.
 
 ## Configuration
 

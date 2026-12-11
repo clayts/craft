@@ -1,12 +1,11 @@
 //! Finding and replacing: a page of the sidebar that lists, and highlights,
 //! the matches of what is typed into it, in the selected tab or, with Whole
 //! Project on, in every file of the project but those git ignores, and
-//! replaces them, one or all. Or, for a symbol picked by clicking it in the
-//! editor, it lists the symbol's references, or its implementations, and
-//! renames it.
+//! replaces them, one or all. Or it lists every reference to what is at the
+//! cursor, or every implementation of it, as a language server finds them.
 
+mod places;
 pub mod scan;
-mod symbol;
 
 use std::cmp::Ordering;
 use std::collections::HashSet;
@@ -16,15 +15,15 @@ use std::time::Duration;
 use adw::prelude::*;
 use adw::subclass::prelude::*;
 use futures_util::StreamExt;
-use gtk::{gdk, gio, glib, pango};
+use gtk::{gio, glib, pango};
 use sourceview::prelude::*;
 
-use crate::editor::{Editor, iter_at, iter_at_point};
+use crate::editor::{Editor, iter_at};
 use crate::sidebar::listing::{self, list_item};
 use crate::ui::calls;
 use crate::window::Window;
+pub use places::Kind;
 use scan::{Found, Hit, Query};
-use symbol::show_picking;
 
 /// The style class of an editor being searched, whose selection `style.css`
 /// shows as if the editor had the focus, for the selected match to stand out
@@ -43,7 +42,7 @@ mod imp {
     use gtk::{gio, glib};
 
     use super::Target;
-    use super::symbol::Symbol;
+    use super::places::Places;
     use crate::editor::Editor;
     use crate::ui::{Latest, Timer};
 
@@ -51,17 +50,15 @@ mod imp {
     pub struct Search {
         pub(super) root: RefCell<Option<gio::File>>,
         pub(super) entry: gtk::SearchEntry,
-        /// Picks a symbol, whose references are listed in place of matches.
-        pub(super) pick: gtk::ToggleButton,
+        /// The replacement and how to replace, hidden while places are
+        /// listed.
+        pub(super) replacing: gtk::Box,
         pub(super) replacement: gtk::Entry,
         pub(super) replace: gtk::Button,
         /// Whether Replace replaces every match, rather than the selected.
         pub(super) all: gtk::CheckButton,
         /// How to find: the options, and Whole Project.
         pub(super) options: gtk::Box,
-        /// What to list of a symbol, in place of the options while one is
-        /// picked: its references or its implementations.
-        pub(super) kinds: adw::ToggleGroup,
         /// Whether to search every file of the project, rather than the
         /// selected tab's.
         pub(super) whole: gtk::ToggleButton,
@@ -85,18 +82,15 @@ mod imp {
         pub(super) scan: RefCell<Option<glib::JoinHandle<()>>>,
         /// The wait to list the selected tab's matches anew after an edit.
         pub(super) settling: Timer,
-        /// Whether a click in the editor picks the symbol there.
-        pub(super) picking: Cell<bool>,
-        /// What the page says while picking.
-        pub(super) note: Cell<&'static str>,
-        /// The symbol whose references are listed, once one is picked.
-        pub(super) symbol: RefCell<Option<Symbol>>,
-        /// Looks up the symbol clicked, or the symbol's references.
+        /// What the places listed in place of matches are of, if any are.
+        pub(super) places: RefCell<Option<Places>>,
+        /// Whether the field is being given the name of what the places are
+        /// of, which empties it first.
+        pub(super) naming: Cell<bool>,
+        /// Looks up the places.
         pub(super) lookup: Latest,
         /// Whether that is under way.
         pub(super) looking: Cell<bool>,
-        /// Whether the symbol is being renamed.
-        pub(super) renaming: Cell<bool>,
     }
 
     #[glib::object_subclass]
@@ -157,9 +151,6 @@ struct Target {
     /// Keep the status up to date as the selection moves or goes, and the
     /// list as the text changes.
     handlers: Vec<glib::SignalHandlerId>,
-    /// Pick the symbol clicked, while picking, the pointer showing that it
-    /// would.
-    controllers: Vec<gtk::EventController>,
 }
 
 impl Target {
@@ -174,45 +165,10 @@ impl Target {
             buffer.connect_has_selection_notify(calls(search, Search::refresh)),
             buffer.connect_changed(calls(search, Search::relist_soon)),
         ];
-        // Before the view's own, which would move the cursor.
-        let click = gtk::GestureClick::builder()
-            .button(gdk::BUTTON_PRIMARY)
-            .propagation_phase(gtk::PropagationPhase::Capture)
-            .build();
-        click.connect_pressed(glib::clone!(
-            #[weak]
-            search,
-            #[weak]
-            editor,
-            move |click, _, x, y| {
-                if !search.imp().picking.get() {
-                    return;
-                }
-                click.set_state(gtk::EventSequenceState::Claimed);
-                if let Some(iter) = iter_at_point(&editor.view(), x, y) {
-                    search.pick(&editor, &iter);
-                }
-            }
-        ));
-        let motion = gtk::EventControllerMotion::new();
-        motion.connect_motion(glib::clone!(
-            #[weak]
-            search,
-            move |motion, _, _| {
-                if let Some(view) = motion.widget() {
-                    show_picking(&view, search.imp().picking.get());
-                }
-            }
-        ));
-        let controllers: Vec<gtk::EventController> = vec![click.upcast(), motion.upcast()];
-        for controller in &controllers {
-            view.add_controller(controller.clone());
-        }
         Self {
             editor,
             context,
             handlers,
-            controllers,
         }
     }
 }
@@ -223,12 +179,7 @@ impl Drop for Target {
         for handler in self.handlers.drain(..) {
             buffer.disconnect(handler);
         }
-        let view = self.editor.view();
-        for controller in self.controllers.drain(..) {
-            view.remove_controller(&controller);
-        }
-        show_picking(view.upcast_ref(), false);
-        view.remove_css_class(SEARCHED);
+        self.editor.view().remove_css_class(SEARCHED);
     }
 }
 
@@ -246,15 +197,10 @@ impl Search {
     /// Searches in `editor`, the selected tab's, if any.
     pub fn set_editor(&self, editor: Option<Editor>) {
         let imp = self.imp();
-        // Picking needs an editor to click in, as a symbol does to be in.
-        if editor.is_none() {
-            imp.pick.set_active(false);
-        }
-        imp.pick.set_sensitive(editor.is_some());
         imp.editor.replace(editor);
         self.retarget();
         // The page lists the matches anew as it shows.
-        if self.is_mapped() && !imp.whole.is_active() && !self.has_symbol() {
+        if self.is_mapped() && !imp.whole.is_active() && !self.has_places() {
             self.relist();
         }
     }
@@ -265,8 +211,8 @@ impl Search {
     /// had. Its field takes the focus with its text selected, to type over.
     pub fn open(&self, whole: bool, replacing: bool) {
         let imp = self.imp();
-        // Finding text, rather than a symbol.
-        imp.pick.set_active(false);
+        // Finding text, rather than places.
+        self.drop_places(true);
         self.reveal();
         self.freshen();
         let editor = imp.editor.borrow().clone();
@@ -327,15 +273,6 @@ impl Search {
         imp.settings
             .connect_notify_local(None, move |settings, _| rescan(settings));
 
-        let pick = &imp.pick;
-        pick.set_icon_name("find-location-symbolic");
-        pick.set_tooltip_text(Some("Find Symbol"));
-        pick.set_sensitive(false);
-        pick.connect_toggled(calls(self, Self::toggle_picking));
-        let find = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        find.append(entry);
-        find.append(pick);
-
         let replacement = &imp.replacement;
         replacement.set_placeholder_text(Some("Replace"));
         replacement.connect_activate(calls(self, Self::replace));
@@ -359,6 +296,11 @@ impl Search {
         let replaces = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         replaces.append(&imp.replace);
         replaces.append(&imp.all);
+        let replacing = &imp.replacing;
+        replacing.set_orientation(gtk::Orientation::Vertical);
+        replacing.set_spacing(6);
+        replacing.append(replacement);
+        replacing.append(&replaces);
 
         imp.whole.set_icon_name("folder-symbolic");
         imp.whole.set_tooltip_text(Some("Whole Project"));
@@ -375,17 +317,6 @@ impl Search {
             }
             options.append(&option);
         }
-        let kinds = &imp.kinds;
-        kinds.set_hexpand(true);
-        kinds.set_visible(false);
-        for (name, label) in [
-            (symbol::REFERENCES, "References"),
-            (symbol::IMPLEMENTATIONS, "Implementations"),
-        ] {
-            kinds.add(adw::Toggle::builder().name(name).label(label).build());
-        }
-        kinds.set_active_name(Some(symbol::REFERENCES));
-        kinds.connect_active_name_notify(calls(self, Self::list_symbol));
         // In a line of its own, lined up with the matches, which it counts.
         imp.status.set_xalign(0.0);
         imp.status.set_margin_start(8);
@@ -402,18 +333,16 @@ impl Search {
             .margin_end(6)
             .margin_bottom(6)
             .build();
-        fields.append(&find);
-        fields.append(&imp.replacement);
-        fields.append(&replaces);
+        fields.append(entry);
+        fields.append(replacing);
         fields.append(options);
-        fields.append(kinds);
         fields.append(&imp.status);
         let page = gtk::Box::new(gtk::Orientation::Vertical, 0);
         page.append(&fields);
         page.append(&self.results_view());
         self.set_child(Some(&page));
-        // Escape leaves the page from anywhere in it, or first the symbol,
-        // or picking one. In the editor, it is the editor's, to dismiss
+        // Escape leaves the page from anywhere in it, or first the places
+        // listed. In the editor, it is the editor's, to dismiss
         // completions and the like.
         self.add_controller(shortcut(self, "Escape", Self::close));
     }
@@ -501,12 +430,12 @@ impl Search {
         }
     }
 
-    /// Stops picking a symbol, or else leaves the page, giving the editor
+    /// Lets the places listed go, or else leaves the page, giving the editor
     /// back the focus.
     fn close(&self) {
         let imp = self.imp();
-        if imp.pick.is_active() {
-            imp.pick.set_active(false);
+        if self.has_places() {
+            self.drop_places(true);
             return;
         }
         let editor = imp.editor.borrow().clone();
@@ -524,8 +453,8 @@ impl Search {
     /// was.
     fn update(&self) -> bool {
         let imp = self.imp();
-        // The field shows the symbol, not what to find.
-        if self.has_symbol() {
+        // The field shows what the places are of, not what to find.
+        if self.has_places() {
             return false;
         }
         let text = imp.entry.text();
@@ -541,6 +470,15 @@ impl Search {
     /// each letter typed narrows the match selected.
     fn search_changed(&self) {
         let imp = self.imp();
+        // Typing something else finds that, in place of the places, but not
+        // the field's being emptied on the way to showing their name.
+        if imp.naming.get() {
+            return;
+        }
+        let name = (imp.places.borrow().as_ref()).map(|places| places.name.clone());
+        if name.is_some_and(|name| imp.entry.text() != name) {
+            self.drop_places(false);
+        }
         if !self.update() {
             return;
         }
@@ -578,10 +516,8 @@ impl Search {
 
     /// Replaces the selected match in the selected tab, if the selection is
     /// one, then selects the next, or with All ticked, replaces every match.
-    /// Renames the symbol, if one is picked.
     fn replace(&self) {
-        if self.has_symbol() {
-            self.rename_symbol();
+        if self.has_places() {
             return;
         }
         if self.imp().all.is_active() {
@@ -650,8 +586,8 @@ impl Search {
     /// thread.
     fn rescan(&self) {
         let imp = self.imp();
-        if self.has_symbol() {
-            self.list_symbol();
+        if self.has_places() {
+            self.relist_places();
             return;
         }
         self.stop();
@@ -744,7 +680,7 @@ impl Search {
     /// listed: in every tab while the page is hidden, as edits go unheeded
     /// then, or else in the selected tab if its last edit is yet to be.
     fn freshen(&self) {
-        if self.has_symbol() {
+        if self.has_places() {
             return;
         }
         if !self.is_mapped() {
@@ -760,8 +696,8 @@ impl Search {
     fn relist(&self) {
         let imp = self.imp();
         imp.settling.stop();
-        if self.has_symbol() {
-            self.list_symbol();
+        if self.has_places() {
+            self.relist_places();
             return;
         }
         let editor = imp.editor.borrow().clone();
@@ -786,7 +722,7 @@ impl Search {
     /// As [`Self::relist`], but for every tab, as any may have changed.
     fn relist_tabs(&self) {
         let imp = self.imp();
-        if !imp.whole.is_active() || self.has_symbol() {
+        if !imp.whole.is_active() || self.has_places() {
             self.relist();
             return;
         }
@@ -854,9 +790,8 @@ impl Search {
     /// many matches there are, which is selected, and what can be done.
     fn refresh(&self) {
         let imp = self.imp();
-        let name = (imp.symbol.borrow().as_ref()).map(|symbol| symbol.name.clone());
-        if let Some(name) = name {
-            self.refresh_symbol(&name);
+        if self.has_places() {
+            self.refresh_places();
             return;
         }
         let searching = imp.scan.borrow().is_some();
@@ -875,8 +810,6 @@ impl Search {
         // them all, when unticking it is the way to replace one.
         imp.all.set_sensitive(replaces);
         let label = match (matches, files) {
-            _ if imp.picking.get() && imp.looking.get() => "Looking…".to_owned(),
-            _ if imp.picking.get() => imp.note.get().to_owned(),
             (0, _) if searching => "Searching…".to_owned(),
             // Nothing to find, or a pattern that will not do, as it shows.
             (0, _) if imp.entry.text().is_empty() || imp.entry.has_css_class("error") => {
@@ -954,7 +887,7 @@ impl Search {
 
     /// Selects the match at `index` in the list, or the first of the file
     /// there, in its file's tab, opened if need be, in place of the selected
-    /// tab if that is only looked at and not the symbol's. The tab takes the
+    /// tab if that is only looked at and not the places'. The tab takes the
     /// focus if `focus` says so.
     fn show(&self, index: u32, focus: bool) {
         let results = self.results();
@@ -971,9 +904,9 @@ impl Search {
         let Some(window) = self.window() else {
             return;
         };
-        // Keeping the tab the symbol is in, should it be only looked at, as
-        // renaming the symbol starts from it.
-        let keep = self.has_symbol();
+        // Keeping the tab the places are of, should it be only looked at, as
+        // they are found anew from it.
+        let keep = self.has_places();
         glib::spawn_future_local(async move {
             let window = window.downgrade();
             let editor = if keep {

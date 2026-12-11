@@ -1117,12 +1117,6 @@ impl Document {
         self.takes(selects)
     }
 
-    /// Whether the server says what symbol is somewhere and where it is
-    /// referred to, for the find page to pick it and list its references.
-    pub fn finds_symbols(&self) -> bool {
-        self.takes(|capabilities| renames(capabilities) && refers(capabilities))
-    }
-
     /// Whether the server finds where things are defined, with
     /// [`definition`](Self::definition).
     pub fn finds_definitions(&self) -> bool {

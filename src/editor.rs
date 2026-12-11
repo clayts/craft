@@ -563,7 +563,7 @@ impl Editor {
     }
 
     /// Readies the menu as it opens: going to definitions, finding
-    /// references and implementations, Find Symbol, Format, Format Selection
+    /// references and implementations, renaming, Format, Format Selection
     /// and Code Actions, where the file's servers do them, and spelling
     /// corrections.
     fn menu_opening(&self) {
@@ -589,13 +589,13 @@ impl Editor {
                 "Find _Implementations",
                 "win.find-implementations",
             ),
+            (Document::renames, "Re_name Symbol…", "win.rename"),
         ]
         .map(|(does, label, action)| {
             self.serving(does)
                 .is_some()
                 .then(|| menu_item(label, action))
         });
-        let symbols = self.serving(Document::finds_symbols).is_some();
         let formats = self.serving(Document::formats).is_some();
         let formats_selection =
             imp.buffer.has_selection() && self.serving(Document::formats_range).is_some();
@@ -604,9 +604,6 @@ impl Editor {
             section.remove_all();
             for item in finding.iter().flatten() {
                 section.append_item(item);
-            }
-            if symbols {
-                section.append_item(&menu_item("Find _Symbol", "win.find-symbol"));
             }
             if formats {
                 section.append_item(&menu_item("_Format", "win.format"));
