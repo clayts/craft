@@ -603,12 +603,12 @@ async fn write(
 /// sets them, or else as [`COLORS`] does, faded where not staged.
 fn color_tags(buffer: &sourceview::Buffer, dark: bool) {
     let table = buffer.tag_table();
-    let set = &crate::config::get().colors;
+    let set = &crate::config::get().theme.colors.diff;
     for (name, light, dark_color, background) in COLORS {
         let (text, behind) = match name {
-            "added" => (&set.diff_added, &set.diff_added_background),
-            "removed" => (&set.diff_removed, &set.diff_removed_background),
-            _ => (&set.diff_hunk, &None),
+            "added" => (&set.added, &set.added_background),
+            "removed" => (&set.removed, &set.removed_background),
+            _ => (&set.hunk, &None),
         };
         let own = if dark { dark_color } else { light };
         let text = crate::config::color(text.as_ref(), dark).or_else(|| gdk::RGBA::parse(own).ok());

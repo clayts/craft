@@ -205,53 +205,71 @@ files they change unsaved.
 Every setting, its default and what it does is in
 [`src/config.toml`](src/config.toml). Craft reads `~/.config/craft/config.toml`
 over it as it starts, or `config.toml` in `$XDG_CONFIG_HOME/craft` where that
-is set. A setting given replaces the default, but for a table, such as
-`servers` or `settings`, where each thing given replaces that one alone, all
-the way down, the rest staying as they are: a setting for a server leaves the
-others Craft gives it. Only `theme` replaces the default whole. A setting Craft
-does not know is an error. If the file cannot be read or used, Craft starts
-with the defaults, and the first window says what is wrong with it, and where,
-as it does of a setting that cannot be used, such as a language there is none
-of. A `config.json` from before Craft read TOML is pointed out, but not read.
+is set. It is in four tables: `editor`, for how editors show and edit text;
+`theme`, for how Craft looks; `languages`, for each language's servers,
+indent and tokens; and `servers`, for each server's command line, settings and
+initialization options. A setting given replaces the default, but for a
+table, where each thing given replaces that one alone, all the way down, the
+rest staying as they are: a setting for a server leaves the others Craft gives
+it. Only `theme.tokens` replaces the default whole. A setting Craft does not
+know is an error. If the file cannot be read or used, Craft starts with the
+defaults, and the first window says what is wrong with it, and where, as it
+does of a setting that cannot be used, such as a language there is none of.
 
 ```toml
-dark = true
-scheme = { light = "kate", dark = "oblivion" }
+[editor]
 line_numbers = true
 margin = 100
 indent = 4
-indents = { makefile = "tabs", yaml = 2 }
+
+[theme]
+style = "dark"
+scheme = { light = "kate", dark = "oblivion" }
+
+[theme.syntax]
+keyword = { color = { light = "#a51d2d", dark = "#f66151" }, bold = true }
+comment = { italic = true }
+
+[theme.colors.underlines]
+warning = { light = "#c64600", dark = "#f8e45c" }
+
+[languages]
+# pylsp, then Ruff, which formats.
+python.servers = ["pylsp", "ruff"]
+# The first of these found.
+c.servers = [["clangd", "ccls"]]
+markdown.servers = []
+makefile.indent = "tabs"
+rust.tokens = { function = { color = { light = "#c64600", dark = "#ffa348" } } }
 
 [servers]
-# pylsp, then Ruff, which formats.
-python = [["pylsp"], ["ruff", "server"]]
-# The first of these found.
-c = [[["clangd", "--background-index"], ["ccls"]]]
-markdown = []
-
-[settings]
-rust-analyzer.rust-analyzer.check.command = "clippy"
-
-[themes.rust]
-function = { light = "#c64600", dark = "#ffa348" }
-
-[underlines]
-warning = { light = "#c64600", dark = "#f8e45c" }
+clangd.command = ["clangd", "--background-index"]
+rust-analyzer.settings.rust-analyzer.check.command = "clippy"
 ```
 
-Languages are named by their LSP identifiers, as `servers` in
+Languages are named by their LSP identifiers, as `languages` in
 [`src/config.toml`](src/config.toml) names them, or by GtkSourceView's, such as
-`python3` or `chdr` for C headers, which go before LSP's: a server, theme or
-indent given for `chdr` is for C headers alone, one for `c` for C files and
-headers. Where both have themes, GtkSourceView's is over LSP's.
+`python3` or `chdr` for C headers, which go before LSP's: servers, tokens or an
+indent given for `chdr` are for C headers alone, those for `c` for C files and
+headers. Where both have tokens, GtkSourceView's are over LSP's.
 
-A language's `servers` are asked in their order, each a command line or a list
+A language's `servers` are asked in their order, each a server's name or a list
 of them, the first found on the project's `PATH` to be run, and `[]` runs none.
-Languages given the same server share it. A server given and not found is an
-error, as is a language's first by default where none of its servers is found.
+Languages given the same server share it. A server is named after its program,
+which runs it with no arguments unless its `command` says otherwise; its
+`settings` are as its documentation gives them, under the names of their
+sections. A server given and not found is an error, as is a language's first by
+default where none of its servers is found.
+
+`theme.syntax` restyles the scheme, by GtkSourceView's names for kinds of
+text: `keyword`, `string`, `comment` and the others every language has, a
+language's own, such as `rust:attribute`, and the editor's, such as `text`,
+`selection` or `current-line`. What a style leaves out, the scheme says. Craft
+writes the scheme it makes of them to `craft/styles` in the user's runtime
+folder.
 
 Wrap Lines in the main menu turns wrapping on or off for a window, whatever
-`wrap_lines` says.
+`editor.wrap_lines` says.
 
 ## Licence
 

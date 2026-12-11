@@ -137,7 +137,7 @@ fn color(state: &State) {
         return;
     };
     let dark = adw::StyleManager::default().is_dark();
-    let set = config::color(config::get().colors.symbol_uses.as_ref(), dark);
+    let set = config::color(config::get().theme.colors.symbol_uses.as_ref(), dark);
     let color = set.unwrap_or_else(|| {
         let text = (editor.buffer().style_scheme())
             .and_then(|scheme| scheme.style("text"))

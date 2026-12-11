@@ -31,7 +31,7 @@ struct State {
 
 /// Gives `editor` signature help, unless the configuration turns it off.
 pub fn attach(editor: &Editor) {
-    if !config::get().signature_help {
+    if !config::get().editor.signature_help {
         return;
     }
     let view = editor.view();

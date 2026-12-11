@@ -160,7 +160,7 @@ mod imp {
             let view = &self.view;
             view.set_buffer(Some(&self.buffer));
             view.set_monospace(true);
-            view.set_show_line_numbers(crate::config::get().line_numbers);
+            view.set_show_line_numbers(crate::config::get().editor.line_numbers);
             // The text starts 12 pixels in, past any line numbers, as GNOME
             // Text Editor's does, and a diff's.
             view.set_left_margin(12);
@@ -170,11 +170,11 @@ mod imp {
             view.set_smart_home_end(sourceview::SmartHomeEndType::Before);
             // A line at the configuration's margin, its width of text, if it
             // gives one, shading the text beyond, in the scheme's colours.
-            if let Some(width) = crate::config::get().margin {
+            if let Some(width) = crate::config::get().editor.margin {
                 view.set_right_margin_position(width.clamp(1, 1000));
                 view.set_show_right_margin(true);
             }
-            if crate::config::get().grid {
+            if crate::config::get().editor.grid {
                 view.set_background_pattern(sourceview::BackgroundPatternType::Grid);
             }
             // Tab moves through the fields of a completion's snippet.
@@ -205,7 +205,7 @@ mod imp {
                 .child(view)
                 .build();
             let overlay = gtk::Overlay::builder().child(&scrolled).build();
-            if crate::config::get().cursor_position {
+            if crate::config::get().editor.cursor_position {
                 overlay.add_overlay(&self.position_indicator());
             }
             column.append(&overlay);
@@ -776,7 +776,7 @@ impl Editor {
             return Ok(());
         }
         let saving = Saving::new(self);
-        if config::get().format_on_save {
+        if config::get().editor.format_on_save {
             self.format().await;
         }
         let result = self.write().await;

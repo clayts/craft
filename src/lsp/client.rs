@@ -289,10 +289,15 @@ impl Client {
     }
 
     fn name(&self) -> &'static str {
+        self.command()[0]
+    }
+
+    /// The command line the server was launched with, or else its first.
+    fn command(&self) -> &'static [&'static str] {
         self.launch
             .borrow()
             .as_ref()
-            .map_or(self.server.name(), |launch| launch.command[0])
+            .map_or(self.server.commands[0], |launch| launch.command)
     }
 
     /// Which connection to the server this is, if it is connected.
@@ -505,7 +510,7 @@ impl Client {
                 self.notify::<notification::Initialized>(lsp_types::InitializedParams {});
                 // For servers that wait to be told their settings, rather
                 // than ask.
-                if let Some(settings) = config::get().settings(self.name()) {
+                if let Some(settings) = config::get().settings(self.command()) {
                     self.notify::<notification::DidChangeConfiguration>(
                         lsp_types::DidChangeConfigurationParams {
                             settings: settings.clone(),
@@ -616,7 +621,7 @@ impl Client {
                 name: "Craft".to_owned(),
                 version: Some(env!("CARGO_PKG_VERSION").to_owned()),
             }),
-            initialization_options: config::get().initialization(self.name()).cloned(),
+            initialization_options: config::get().initialization(self.command()).cloned(),
             ..Default::default()
         }
     }
@@ -737,7 +742,7 @@ impl Client {
                 // else empty settings rather than none, on which some
                 // servers, such as the CSS one and nixd, fail.
                 let items = parse::<ConfigurationParams>(params).map_or_else(Vec::new, |p| p.items);
-                let settings = config::get().settings(self.name());
+                let settings = config::get().settings(self.command());
                 let empty = serde_json::Value::Object(serde_json::Map::new());
                 let answers: Vec<&serde_json::Value> = (items.iter())
                     .map(|item| {

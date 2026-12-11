@@ -87,12 +87,13 @@ fn startup(app: &adw::Application) {
             .chain(lsp::config_errors())
             .collect(),
     );
-    if let Some(dark) = config::get().dark {
-        adw::StyleManager::default().set_color_scheme(if dark {
-            adw::ColorScheme::ForceDark
-        } else {
-            adw::ColorScheme::ForceLight
-        });
+    let style = match config::get().theme.style {
+        config::Style::System => None,
+        config::Style::Light => Some(adw::ColorScheme::ForceLight),
+        config::Style::Dark => Some(adw::ColorScheme::ForceDark),
+    };
+    if let Some(style) = style {
+        adw::StyleManager::default().set_color_scheme(style);
     }
 }
 

@@ -619,7 +619,7 @@ impl Window {
         (self.lookup_action("wrap-lines"))
             .and_then(|action| action.state())
             .and_then(|state| state.get())
-            .unwrap_or(crate::config::get().wrap_lines)
+            .unwrap_or(crate::config::get().editor.wrap_lines)
     }
 
     /// The tab editing `file`, if there is one.
@@ -1530,7 +1530,7 @@ fn wrap_lines(win: &Window) -> gio::SimpleAction {
     let action = gio::SimpleAction::new_stateful(
         "wrap-lines",
         None,
-        &crate::config::get().wrap_lines.to_variant(),
+        &crate::config::get().editor.wrap_lines.to_variant(),
     );
     action.connect_activate(glib::clone!(
         #[weak]

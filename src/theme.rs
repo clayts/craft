@@ -1,11 +1,11 @@
 //! How the tokens that language servers pick out look, in light and dark:
-//! as the configuration's theme says, or else Craft's own, and over that, as
-//! the configuration's theme for the token's language says.
+//! as the configuration's theme's tokens say, or else Craft's own, and over
+//! that, as the configuration's tokens for the token's language say.
 //!
-//! A theme maps selectors, such as `variable.mutable` or `*.deprecated`, to
+//! Tokens map selectors, such as `variable.mutable` or `*.deprecated`, to
 //! styles. Each part of a token's look comes from the most specific rule that
-//! sets it, and of those equally specific, the last. A language's theme sets
-//! what it sets over what the general theme does.
+//! sets it, and of those equally specific, the last. A language's tokens set
+//! what they set over what the theme's do.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -17,23 +17,25 @@ use gtk::{gdk, pango};
 use serde::de::{self, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 
-use crate::config::Color;
+use crate::config::{self, TextStyle};
 
 /// The themes in use, and why any of the configuration's could not be.
 static CURRENT: LazyLock<(Themes, Vec<String>)> = LazyLock::new(|| {
-    let config = crate::config::get();
+    let config = config::get();
     let mut errors = Vec::new();
-    let general = Theme::read(&config.theme).unwrap_or_else(|err| {
-        errors.push(format!("Could not use the theme\n{err}"));
+    let general = Theme::read(&config.theme.tokens).unwrap_or_else(|err| {
+        errors.push(format!("Could not use theme.tokens\n{err}"));
         default()
     });
     let mut languages = BTreeMap::new();
-    for (language, json) in &config.themes {
-        match Theme::read(json) {
+    let tokens = (config.languages.iter())
+        .filter_map(|(language, settings)| Some((language, settings.tokens.as_ref()?)));
+    for (language, tokens) in tokens {
+        match Theme::read(tokens) {
             Ok(theme) => {
                 languages.insert(language.clone(), theme);
             }
-            Err(err) => errors.push(format!("Could not use the theme for “{language}”\n{err}")),
+            Err(err) => errors.push(format!("Could not use languages.{language}.tokens\n{err}")),
         }
     }
     (Themes { general, languages }, errors)
@@ -78,7 +80,7 @@ impl Themes {
 }
 
 fn default() -> Theme {
-    Theme::read(&crate::config::defaults().theme).expect("Craft's own theme is valid")
+    Theme::read(&config::defaults().theme.tokens).expect("Craft's own theme is valid")
 }
 
 /// A theme's rules, in the order written.
@@ -92,25 +94,14 @@ struct Rule {
     /// The token type, or `None` for any.
     kind: Option<String>,
     modifiers: Vec<String>,
-    style: Style,
-}
-
-/// What a rule sets.
-#[derive(Clone, Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Style {
-    light: Option<Color>,
-    dark: Option<Color>,
-    bold: Option<bool>,
-    italic: Option<bool>,
-    underline: Option<bool>,
-    strikethrough: Option<bool>,
+    style: TextStyle,
 }
 
 /// How a kind of token looks, in light or dark, as far as the theme says.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Look {
     color: Option<gdk::RGBA>,
+    background: Option<gdk::RGBA>,
     bold: Option<bool>,
     italic: Option<bool>,
     underline: Option<bool>,
@@ -147,7 +138,7 @@ impl Theme {
 }
 
 impl Rule {
-    fn new(selector: &str, style: Style) -> Result<Self, String> {
+    fn new(selector: &str, style: TextStyle) -> Result<Self, String> {
         let mut parts = selector.split('.');
         let kind = parts.next().unwrap_or_default();
         let modifiers: Vec<String> = parts.map(str::to_owned).collect();
@@ -183,6 +174,9 @@ impl Look {
         if let Some(color) = &self.color {
             tag.set_foreground_rgba(Some(color));
         }
+        if let Some(background) = &self.background {
+            tag.set_background_rgba(Some(background));
+        }
         if let Some(bold) = self.bold {
             let weight = if bold {
                 pango::Weight::Bold
@@ -212,10 +206,10 @@ impl Look {
     }
 
     /// This look, overridden by what `style` sets in dark or light.
-    fn with(self, style: &Style, dark: bool) -> Self {
-        let color = if dark { style.dark } else { style.light };
+    fn with(self, style: &TextStyle, dark: bool) -> Self {
         Self {
-            color: color.map_or(self.color, |Color(color)| Some(color)),
+            color: config::color(style.color.as_ref(), dark).or(self.color),
+            background: config::color(style.background.as_ref(), dark).or(self.background),
             bold: style.bold.or(self.bold),
             italic: style.italic.or(self.italic),
             underline: style.underline.or(self.underline),
@@ -242,7 +236,7 @@ impl<'de> Visitor<'de> for Rules {
 
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Theme, A::Error> {
         let mut rules = Vec::new();
-        while let Some((selectors, style)) = map.next_entry::<String, Style>()? {
+        while let Some((selectors, style)) = map.next_entry::<String, TextStyle>()? {
             for selector in selectors.split(',') {
                 let rule = Rule::new(selector.trim(), style.clone()).map_err(de::Error::custom)?;
                 rules.push(rule);
@@ -273,10 +267,10 @@ mod tests {
     fn specific_rules_win_and_later_ones_break_ties() {
         let theme = Theme::parse(
             r#"
-                "*.mutable" = { underline = true, light = "red" }
-                variable = { light = "blue", dark = "navy" }
-                "variable.mutable, *.public" = { light = "green" }
-                "*.unsafe" = { light = "purple", bold = true }
+                "*.mutable" = { underline = true, color = { light = "red" } }
+                variable = { color = { light = "blue", dark = "navy" } }
+                "variable.mutable, *.public" = { color = { light = "green" } }
+                "*.unsafe" = { color = "purple", bold = true, background = { dark = "black" } }
             "#,
         )
         .unwrap();
@@ -291,6 +285,12 @@ mod tests {
         // Of equally specific rules, the last wins.
         let both = theme.look("variable", &["public", "unsafe"], false);
         assert_eq!((both.color, both.bold), (rgba("purple"), Some(true)));
+        assert_eq!(both.background, None);
+        let dark = theme.look("variable", &["unsafe"], true);
+        assert_eq!(
+            (dark.color, dark.background),
+            (rgba("purple"), rgba("black"))
+        );
         assert_eq!(theme.look("function", &["mutable"], true).color, None);
     }
 
@@ -300,16 +300,16 @@ mod tests {
         let themes = Themes {
             general: parse(
                 r#"
-                    function = { light = "blue", bold = true }
-                    "function.declaration" = { light = "navy", italic = true }
+                    function = { color = "blue", bold = true }
+                    "function.declaration" = { color = "navy", italic = true }
                 "#,
             ),
             languages: BTreeMap::from([
                 (
                     "rust".to_owned(),
-                    parse(r#"function = { light = "orange" }"#),
+                    parse(r#"function = { color = "orange" }"#),
                 ),
-                ("c".to_owned(), parse(r#"function = { light = "green" }"#)),
+                ("c".to_owned(), parse(r#"function = { color = "green" }"#)),
                 ("chdr".to_owned(), parse(r#""*" = { italic = false }"#)),
             ]),
         };
@@ -336,8 +336,11 @@ mod tests {
     #[test]
     fn mistakes_are_explained() {
         let error = |toml| Theme::parse(toml).unwrap_err();
-        assert!(error(r#"function = { light = "bleu" }"#).contains("“bleu” is not a color"));
+        assert!(
+            error(r#"function = { color = { light = "bleu" } }"#).contains("“bleu” is not a color")
+        );
         assert!(error(r#"function = { colour = "red" }"#).contains("unknown field `colour`"));
+        assert!(error(r#"function = { light = "red" }"#).contains("unknown field `light`"));
         assert!(error(r#""function..mutable" = {}"#).contains("is not a selector"));
         assert!(error(r#""function, " = {}"#).contains("“” is not a selector"));
     }

@@ -1,15 +1,19 @@
 //! The colour scheme that editors show text in, as the configuration names
-//! it, in light and dark styles, and the colours that underline what servers
-//! find wrong: as the configuration says, or else as the scheme does; and
-//! Craft's own colours for style sheets, as the configuration says, or else
-//! as Craft makes them from Adwaita's.
+//! it, in light and dark styles, with the configuration's syntax styles over
+//! it; the colours that underline what servers find wrong: as the
+//! configuration says, or else as the scheme does; and Craft's own colours
+//! for style sheets, as the configuration says, or else as Craft makes them
+//! from Adwaita's.
 
+use std::cell::OnceCell;
+use std::collections::BTreeMap;
 use std::fmt::Write;
+use std::path::Path;
 
-use gtk::gdk;
+use gtk::{gdk, glib};
 use lsp_types::DiagnosticSeverity;
 
-use crate::config::{self, Color, Shaded};
+use crate::config::{self, Color, Shaded, TextStyle};
 
 /// Underline colours where neither the configuration nor the scheme gives
 /// one: Adwaita's red, yellow and blue, and a faint grey that shows on light
@@ -19,9 +23,256 @@ const WARNING: gdk::RGBA = gdk::RGBA::new(0.898, 0.647, 0.039, 1.0);
 const INFORMATION: gdk::RGBA = gdk::RGBA::new(0.208, 0.518, 0.894, 1.0);
 const HINT: gdk::RGBA = gdk::RGBA::new(0.55, 0.55, 0.55, 0.9);
 
-/// The scheme for the dark style, or else the light one.
+/// The scheme for the dark style, or else the light one: the one the
+/// configuration names, restyled as its syntax says, if it says anything.
 pub fn for_style(dark: bool) -> Option<sourceview::StyleScheme> {
-    choose(&config::get().scheme, dark)
+    RESTYLED.with(|restyled| {
+        let restyled = restyled.get_or_init(restyle);
+        let own = if dark {
+            &restyled.dark
+        } else {
+            &restyled.light
+        };
+        own.clone()
+            .or_else(|| choose(&config::get().theme.scheme, dark))
+    })
+}
+
+/// The schemes the configuration's syntax styles restyle, for light and
+/// dark, and why they could not be made, if so.
+#[derive(Default)]
+struct Restyled {
+    light: Option<sourceview::StyleScheme>,
+    dark: Option<sourceview::StyleScheme>,
+    errors: Vec<String>,
+}
+
+thread_local! {
+    static RESTYLED: OnceCell<Restyled> = const { OnceCell::new() };
+}
+
+/// The schemes the configuration names, for light and dark, each with its
+/// syntax styles over it, written as schemes of their own in Craft's runtime
+/// folder, if it gives any.
+fn restyle() -> Restyled {
+    let theme = &config::get().theme;
+    let mut restyled = Restyled::default();
+    if theme.syntax.is_empty() {
+        return restyled;
+    }
+    let dir = glib::user_runtime_dir().join("craft").join("styles");
+    let mut written = Vec::new();
+    for dark in [false, true] {
+        let Some(parent) = choose(&theme.scheme, dark) else {
+            continue;
+        };
+        let id = OWN_IDS[usize::from(dark)];
+        let xml = scheme_xml(id, &parent, &theme.syntax, dark);
+        match write(&dir, id, &xml) {
+            Ok(()) => written.push((dark, id)),
+            Err(err) => restyled.errors.push(format!(
+                "Could not use theme.syntax\nCould not write {}\n{err}",
+                dir.display()
+            )),
+        }
+    }
+    restyled.errors.dedup();
+    let manager = sourceview::StyleSchemeManager::default();
+    if let Some(dir) = dir.to_str().filter(|_| !written.is_empty()) {
+        if !manager.search_path().iter().any(|path| path == dir) {
+            manager.prepend_search_path(dir);
+        }
+        manager.force_rescan();
+    }
+    for (dark, id) in written {
+        let scheme = manager.scheme(id);
+        if scheme.is_none() {
+            restyled.errors.push(
+                "Could not use theme.syntax\nGtkSourceView could not read the scheme made of it"
+                    .to_owned(),
+            );
+        }
+        *if dark {
+            &mut restyled.dark
+        } else {
+            &mut restyled.light
+        } = scheme;
+    }
+    restyled
+}
+
+/// The identifiers of the schemes Craft makes, for light and dark.
+const OWN_IDS: [&str; 2] = ["craft-light", "craft-dark"];
+
+/// Writes `xml` as the scheme `id` in `dir`, made if need be.
+fn write(dir: &Path, id: &str, xml: &str) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    std::fs::write(dir.join(format!("{id}.xml")), xml)
+}
+
+/// The styles of `GtkSourceView` schemes that are the editor's own, rather
+/// than kinds of text in a language.
+const EDITOR_STYLES: [&str; 16] = [
+    "background-pattern",
+    "bracket-match",
+    "bracket-mismatch",
+    "current-line",
+    "current-line-number",
+    "cursor",
+    "draw-spaces",
+    "line-numbers",
+    "map-overlay",
+    "right-margin",
+    "search-match",
+    "secondary-cursor",
+    "selection",
+    "selection-unfocused",
+    "snippet-focus",
+    "text",
+];
+
+/// The name of the scheme's style that the configuration calls `name`:
+/// `def:` and the name, for those every language has, such as `keyword`.
+fn style_name(name: &str) -> String {
+    if name.contains(':') || EDITOR_STYLES.contains(&name) {
+        name.to_owned()
+    } else {
+        format!("def:{name}")
+    }
+}
+
+/// A scheme, as `GtkSourceView` reads it, identified as `id`, that is
+/// `parent` with `syntax`'s styles over its own, for the dark style or the
+/// light: each with what it leaves out as `parent` has it.
+fn scheme_xml(
+    id: &str,
+    parent: &sourceview::StyleScheme,
+    syntax: &BTreeMap<String, TextStyle>,
+    dark: bool,
+) -> String {
+    let escape = |text: &str| glib::markup_escape_text(text).to_string();
+    let mut xml = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+         <style-scheme id=\"{}\" name=\"{}\" version=\"1.0\" parent-scheme=\"{}\">\n",
+        escape(id),
+        escape(&format!("{} (Craft)", parent.name())),
+        escape(&parent.id()),
+    );
+    for (name, style) in syntax {
+        let name = style_name(name);
+        let mut attributes = parent
+            .style(&name)
+            .map(|style| inherited(&style))
+            .unwrap_or_default();
+        let mut set = |attribute: &'static str, value: String| {
+            attributes.retain(|(own, _)| *own != attribute);
+            attributes.push((attribute, value));
+        };
+        let hex = |color: Option<&Shaded<Color>>| config::color(color, dark).map(hex);
+        if let Some(color) = hex(style.color.as_ref()) {
+            set("foreground", color);
+        }
+        if let Some(color) = hex(style.background.as_ref()) {
+            set("background", color);
+        }
+        let flags = [
+            ("bold", style.bold),
+            ("italic", style.italic),
+            ("strikethrough", style.strikethrough),
+        ];
+        for (attribute, flag) in flags {
+            if let Some(flag) = flag {
+                set(attribute, flag.to_string());
+            }
+        }
+        if let Some(underline) = style.underline {
+            set(
+                "underline",
+                if underline { "single" } else { "none" }.to_owned(),
+            );
+        }
+        if attributes.is_empty() {
+            continue;
+        }
+        let _ = write!(xml, "  <style name=\"{}\"", escape(&name));
+        for (attribute, value) in attributes {
+            let _ = write!(xml, " {attribute}=\"{}\"", escape(&value));
+        }
+        xml.push_str("/>\n");
+    }
+    xml.push_str("</style-scheme>\n");
+    xml
+}
+
+/// What `style` sets, as attributes of a scheme's style.
+fn inherited(style: &sourceview::Style) -> Vec<(&'static str, String)> {
+    let mut attributes = Vec::new();
+    let colors = [
+        ("foreground", style.is_foreground_set(), style.foreground()),
+        ("background", style.is_background_set(), style.background()),
+        (
+            "line-background",
+            style.is_line_background_set(),
+            style.line_background(),
+        ),
+        (
+            "underline-color",
+            style.is_underline_color_set(),
+            style.underline_color(),
+        ),
+        ("scale", style.is_scale_set(), style.scale()),
+    ];
+    for (attribute, set, value) in colors {
+        if let Some(value) = value.filter(|_| set) {
+            attributes.push((attribute, value.to_string()));
+        }
+    }
+    let flags = [
+        ("bold", style.is_bold_set(), style.is_bold()),
+        ("italic", style.is_italic_set(), style.is_italic()),
+        (
+            "strikethrough",
+            style.is_strikethrough_set(),
+            style.is_strikethrough(),
+        ),
+    ];
+    for (attribute, set, value) in flags {
+        if set {
+            attributes.push((attribute, value.to_string()));
+        }
+    }
+    if style.is_underline_set() {
+        let underline = match style.pango_underline() {
+            gtk::pango::Underline::Single | gtk::pango::Underline::SingleLine => "single",
+            gtk::pango::Underline::Double | gtk::pango::Underline::DoubleLine => "double",
+            gtk::pango::Underline::Low => "low",
+            gtk::pango::Underline::Error | gtk::pango::Underline::ErrorLine => "error",
+            _ => "none",
+        };
+        attributes.push(("underline", underline.to_owned()));
+    }
+    attributes
+}
+
+/// `color` as `GtkSourceView` reads it: `#rrggbb`, and its opacity after,
+/// if any.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "each channel is from 0 to 255"
+)]
+fn hex(color: gdk::RGBA) -> String {
+    let byte = |channel: f32| (channel.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let mut hex = format!(
+        "#{:02x}{:02x}{:02x}",
+        byte(color.red()),
+        byte(color.green()),
+        byte(color.blue())
+    );
+    if color.alpha() < 1.0 {
+        let _ = write!(hex, "{:02x}", byte(color.alpha()));
+    }
+    hex
 }
 
 /// The scheme `setting` gives for the dark style, or else the light one,
@@ -38,7 +289,8 @@ fn choose(setting: &Shaded<String>, dark: bool) -> Option<sourceview::StyleSchem
     if let Some(scheme) = found.as_ref().filter(|_| !follows) {
         return Some(scheme.clone());
     }
-    let fallback = || (config::defaults().scheme.get(dark)).and_then(|name| manager.scheme(name));
+    let fallback =
+        || (config::defaults().theme.scheme.get(dark)).and_then(|name| manager.scheme(name));
     let scheme = found.or_else(fallback)?;
     let wanted = if dark { "dark" } else { "light" };
     if (scheme.metadata("variant")).is_none_or(|variant| variant == wanted) {
@@ -56,7 +308,7 @@ fn choose(setting: &Shaded<String>, dark: bool) -> Option<sourceview::StyleSchem
 /// not installed, which give way to Craft's own.
 pub fn errors() -> Vec<String> {
     let manager = sourceview::StyleSchemeManager::default();
-    let names: Vec<&String> = match &config::get().scheme {
+    let names: Vec<&String> = match &config::get().theme.scheme {
         Shaded::One(name) => vec![name],
         Shaded::Each { light, dark } => light.iter().chain(dark).collect(),
     };
@@ -65,11 +317,13 @@ pub fn errors() -> Vec<String> {
         .map(|name| {
             let mut error =
                 format!("Could not find the colour scheme “{name}”\nThese are installed:");
-            for id in manager.scheme_ids() {
+            let ids = manager.scheme_ids();
+            for id in ids.iter().filter(|id| !OWN_IDS.contains(&id.as_str())) {
                 let _ = write!(error, "\n{id}");
             }
             error
         })
+        .chain(RESTYLED.with(|restyled| restyled.get_or_init(restyle).errors.clone()))
         .collect()
 }
 
@@ -85,7 +339,11 @@ impl Underlines {
     /// The colours for the current style and its scheme.
     pub fn current() -> Self {
         let dark = adw::StyleManager::default().is_dark();
-        Self::new(&config::get().underlines, for_style(dark).as_ref(), dark)
+        Self::new(
+            &config::get().theme.colors.underlines,
+            for_style(dark).as_ref(),
+            dark,
+        )
     }
 
     /// The colours `set` gives, for the dark style or else the light one, or
@@ -190,7 +448,7 @@ fn own_css(set: &config::Colors, dark: bool) -> String {
 pub fn provide_colors(display: &gdk::Display) {
     let provider = gtk::CssProvider::new();
     let load = move |provider: &gtk::CssProvider| {
-        let set = &config::get().colors;
+        let set = &config::get().theme.colors;
         let dark = adw::StyleManager::default().is_dark();
         let text = config::color(set.error_count.as_ref(), dark);
         let css = Underlines::current().css(text) + &own_css(set, dark);
@@ -323,8 +581,9 @@ mod tests {
     }
 
     fn schemes_follow_the_style() {
-        assert_eq!(id(choose(&config::defaults().scheme, false)), "Adwaita");
-        assert_eq!(id(choose(&config::defaults().scheme, true)), "Adwaita-dark");
+        let scheme = &config::defaults().theme.scheme;
+        assert_eq!(id(choose(scheme, false)), "Adwaita");
+        assert_eq!(id(choose(scheme, true)), "Adwaita-dark");
         let once = Shaded::One("solarized-light".to_owned());
         assert_eq!(id(choose(&once, false)), "solarized-light");
         assert_eq!(id(choose(&once, true)), "solarized-dark");
@@ -342,6 +601,64 @@ mod tests {
         assert_eq!(id(choose(&dark_only, true)), "oblivion");
         let missing = Shaded::One("missing".to_owned());
         assert_eq!(id(choose(&missing, true)), "Adwaita-dark");
+    }
+
+    #[test]
+    fn syntax_styles_go_over_the_scheme() {
+        with_gtk(syntax_styles);
+    }
+
+    fn syntax_styles() {
+        let syntax: BTreeMap<String, TextStyle> = serde_json::from_value(serde_json::json!({
+            "keyword": { "color": { "light": "#a51d2d", "dark": "rgba(255, 0, 0, 0.5)" } },
+            "comment": { "bold": true },
+            "string": { "color": { "dark": "orange" } },
+            "text": { "background": "#123456" },
+            "rust:attribute": { "underline": true, "italic": false },
+        }))
+        .unwrap();
+        assert_eq!(style_name("keyword"), "def:keyword");
+        assert_eq!(style_name("text"), "text");
+        assert_eq!(style_name("rust:attribute"), "rust:attribute");
+        let dir = std::env::temp_dir().join(format!("craft-styles-{}", std::process::id()));
+        let manager = sourceview::StyleSchemeManager::new();
+        manager.prepend_search_path(dir.to_str().unwrap());
+        for (dark, parent) in [(false, "Adwaita"), (true, "Adwaita-dark")] {
+            let parent = manager.scheme(parent).unwrap();
+            let id = OWN_IDS[usize::from(dark)];
+            write(&dir, id, &scheme_xml(id, &parent, &syntax, dark)).unwrap();
+            manager.force_rescan();
+            let scheme = manager.scheme(id).unwrap();
+            let style = |name: &str| scheme.style(name).unwrap();
+            let own = |name: &str| parent.style(name).unwrap();
+            let keyword = style("def:keyword");
+            let expected = if dark { "#ff000080" } else { "#a51d2d" };
+            assert_eq!(keyword.foreground().unwrap(), expected);
+            // What a style leaves out is the scheme's.
+            assert_eq!(keyword.is_bold(), own("def:keyword").is_bold());
+            let comment = style("def:comment");
+            assert!(comment.is_bold() && comment.is_bold_set());
+            assert_eq!(comment.foreground(), own("def:comment").foreground());
+            assert_eq!(comment.is_italic(), own("def:comment").is_italic());
+            let string = style("def:string").foreground();
+            if dark {
+                assert_eq!(string.unwrap(), "#ffa500");
+            } else {
+                assert_eq!(string, own("def:string").foreground());
+            }
+            assert_eq!(style("text").background().unwrap(), "#123456");
+            assert_eq!(style("text").foreground(), own("text").foreground());
+            let attribute = style("rust:attribute");
+            assert!(attribute.is_underline_set() && attribute.is_italic_set());
+            assert!(!attribute.is_italic());
+            // Styles not given are the scheme's.
+            assert_eq!(style("def:type").foreground(), own("def:type").foreground());
+            assert_eq!(
+                style("selection").background(),
+                own("selection").background()
+            );
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

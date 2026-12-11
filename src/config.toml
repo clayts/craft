@@ -1,26 +1,22 @@
 # Craft's settings as they are by default: the one place they are given.
 # ~/.config/craft/config.toml says otherwise, in this form. A setting given
-# there replaces this one, but for a table, such as [servers] or [settings],
+# there replaces this one, but for a table, such as [languages] or [servers],
 # where each thing given replaces that one alone, all the way down. Settings
 # shown commented out are unset unless given.
+#
+# Colours are as CSS writes them, or { light = "…", dark = "…" } for one in
+# each style, either of which may be left out.
 
-# true for dark, false for light; unset, the system's style.
-# dark = true
-
-# The colour scheme text is shown in, by its GtkSourceView id, such as "kate"
-# or "oblivion", or one in ~/.local/share/gtksourceview-5/styles; or
-# { light = "…", dark = "…" } for one in each style. A scheme with light and
-# dark variants shows the one that suits the style.
-scheme = "Adwaita"
-
-# Whether text shows over a grid, as on squared paper.
-grid = false
-
+# How editors show and edit text.
+[editor]
 # Whether windows open with long lines wrapped.
 wrap_lines = false
 
 # Whether editors number their lines.
 line_numbers = false
+
+# Whether text shows over a grid, as on squared paper.
+grid = false
 
 # Whether the cursor's line and character show for a moment as it moves.
 cursor_position = true
@@ -28,182 +24,58 @@ cursor_position = true
 # How many characters wide text should be, up to 1000, marked by a line.
 # margin = 100
 
+# How the Tab key indents, and servers are asked to format: "tabs", shown four
+# columns wide, or a number of spaces, 1 to 16. Servers that read their own
+# configuration, such as rustfmt, format as it says. A language may have its
+# own, in [languages].
+indent = "tabs"
+
 # Whether saving has the first of a file's servers that formats format it.
 format_on_save = true
 
 # Whether typing a call's arguments shows what it takes.
 signature_help = true
 
-# How the Tab key indents, and servers are asked to format: "tabs", shown four
-# columns wide, or a number of spaces, 1 to 16. Servers that read their own
-# configuration, such as rustfmt, format as it says.
-indent = "tabs"
-
-# An indent of their own for languages, by their LSP or GtkSourceView id.
-[indents]
-# makefile = "tabs"
-# yaml = 2
-
-# The language servers of each language, by its LSP or GtkSourceView id, in
-# the order they are asked: what one server answers, such as completions,
-# comes from the first that offers it; problems and fixes come from all.
-# A server is a command line, or a list of them to run the first found on the
-# project's PATH. Languages given the same server share it; [] is none.
-# One of these not found is an error only if none of the language's are.
-[servers]
-ada = [["ada_language_server"]]
-astro = [["astro-ls", "--stdio"]]
-automake = [["autotools-language-server"]]
-awk = [["awk-language-server"]]
-bibtex = [["texlab"]]
-blueprint = [["blueprint-compiler", "lsp"]]
-c = [["clangd"]]
-cmake = [[["neocmakelsp", "stdio"], ["cmake-language-server"]]]
-cpp = [["clangd"]]
-csharp = [[["OmniSharp", "--languageserver"], ["csharp-ls"]]]
-css = [["vscode-css-language-server", "--stdio"]]
-cuda-cpp = [["clangd"]]
-d = [["serve-d"]]
-dart = [["dart", "language-server"]]
-dockerfile = [["docker-langserver", "--stdio"]]
-dot = [["dot-language-server", "--stdio"]]
-dtd = [["lemminx"]]
-elixir = [[["expert", "--stdio"], ["elixir-ls"]]]
-erb = [[["ruby-lsp"], ["solargraph", "stdio"]]]
-erlang = [["elp", "server"]]
-fish = [["fish-lsp", "start"]]
-forth = [["forth-lsp"]]
-fortran = [["fortls"]]
-fsharp = [["fsautocomplete"]]
-glsl = [[["glsl_analyzer"], ["glslls", "--stdin"]]]
-go = [["gopls"]]
-groovy = [["groovy-language-server"]]
-haskell = [[["haskell-language-server-wrapper", "--lsp"], ["haskell-language-server", "--lsp"]]]
-# SuperHTML for what is wrong with the HTML itself, which the other leaves.
-html = [["vscode-html-language-server", "--stdio"], ["superhtml", "lsp"]]
-htmldjango = [["djlsp"]]
-java = [["jdtls"]]
-# TypeScript 7's own server, or else, as for older versions, vtsls.
-javascript = [[["tsc", "--lsp", "--stdio"], ["vtsls", "--stdio"], ["typescript-language-server", "--stdio"]]]
-javascriptreact = [[["tsc", "--lsp", "--stdio"], ["vtsls", "--stdio"], ["typescript-language-server", "--stdio"]]]
-json = [["vscode-json-language-server", "--stdio"]]
-julia = [["julia", "--startup-file=no", "--history-file=no", "--quiet", "-e", "using LanguageServer; runserver()"]]
-kotlin = [[["kotlin-lsp", "--stdio"], ["kotlin-language-server"]]]
-latex = [["texlab"]]
-lean = [[["lake", "serve"], ["lean", "--server"]]]
-less = [["vscode-css-language-server", "--stdio"]]
-lhaskell = [[["haskell-language-server-wrapper", "--lsp"], ["haskell-language-server", "--lsp"]]]
-lua = [["lua-language-server"]]
-m4 = [["autotools-language-server"]]
-makefile = [["autotools-language-server"]]
-markdown = [["marksman", "server"], ["rumdl", "server"]]
-matlab = [["matlab-language-server", "--stdio"]]
-meson = [["mesonlsp", "--lsp"]]
-nix = [[["nixd"], ["nil"]]]
-objective-c = [["clangd"]]
-ocaml = [["ocamllsp"]]
-opencl = [["clangd"]]
-pascal = [["pasls"]]
-perl = [["perlnavigator", "--stdio"]]
-php = [[["phpactor", "language-server"], ["intelephense", "--stdio"]]]
-prolog = [["swipl", "-g", "use_module(library(lsp_server)).", "-g", "lsp_server:main", "-t", "halt", "--", "stdio"]]
-proto = [[["protols"], ["buf", "lsp", "serve"]]]
-puppet = [["puppet-languageserver", "--stdio"]]
-python = [[["basedpyright-langserver", "--stdio"], ["pyright-langserver", "--stdio"], ["ty", "server"], ["pylsp"]], ["ruff", "server"]]
-r = [["R", "--no-echo", "-e", "languageserver::run()"]]
-reason = [["ocamllsp"]]
-restructuredtext = [["esbonio"]]
-rpmspec = [["rpm_lsp_server", "--stdio"]]
-ruby = [[["ruby-lsp"], ["solargraph", "stdio"]]]
-# Clippy too, where [settings] say to check with it.
-rust = [["rust-analyzer"]]
-scala = [["metals"]]
-scss = [["vscode-css-language-server", "--stdio"]]
-# ShellCheck and shfmt too, where they are installed.
-shellscript = [["bash-language-server", "start"]]
-sml = [["millet-ls"]]
-solidity = [[["nomicfoundation-solidity-language-server", "--stdio"], ["vscode-solidity-server", "--stdio"], ["solc", "--lsp"]]]
-sql = [["sqls"]]
-swift = [["sourcekit-lsp"]]
-systemverilog = [[["verible-verilog-ls"], ["svls"]]]
-tcl = [["tclsp"]]
-terraform = [["terraform-ls", "serve"], ["tflint", "--langserver"]]
-toml = [[["taplo", "lsp", "stdio"], ["tombi", "lsp"]]]
-twig = [["twiggy-language-server", "--stdio"]]
-typescript = [[["tsc", "--lsp", "--stdio"], ["vtsls", "--stdio"], ["typescript-language-server", "--stdio"]]]
-typescriptreact = [[["tsc", "--lsp", "--stdio"], ["vtsls", "--stdio"], ["typescript-language-server", "--stdio"]]]
-vala = [["vala-language-server"]]
-verilog = [[["verible-verilog-ls"], ["svls"]]]
-vhdl = [["vhdl_ls"]]
-xml = [["lemminx"]]
-xsl = [["lemminx"]]
-yaml = [["yaml-language-server", "--stdio"]]
-yara = [[["yr-ls"], ["yls"]]]
-zig = [["zls"]]
-
-# Each server's settings, as its documentation gives them, in a table named
-# after its program.
-[settings]
-# rust-analyzer.rust-analyzer.check.command = "clippy"
-# nil formats only if given a formatter: nixfmt, as nixd uses unless told
-# otherwise.
-nil.nil.formatting.command = ["nixfmt"]
-# The YAML server formats only if told to.
-yaml-language-server.yaml.format.enable = true
-# The Haskell server picks things out only if told to, before 2.15.
-haskell-language-server-wrapper.haskell.plugin.semanticTokens.globalOn = true
-haskell-language-server.haskell.plugin.semanticTokens.globalOn = true
-
-# What each server is told as it starts, its initialization options, as its
-# documentation gives them, in a table named after its program.
-[initialization]
-# The servers for HTML, CSS and JSON format only if told to, as they start.
-vscode-html-language-server = { provideFormatter = true }
-vscode-css-language-server = { provideFormatter = true }
-vscode-json-language-server = { provideFormatter = true }
-# gopls picks things out only if told to as it starts, in releases to date.
-gopls = { semanticTokens = true }
-# neocmakelsp picks things out only if told to as it starts.
-neocmakelsp = { semantic_token = true }
-# Solargraph formats, with RuboCop, only if told to as it starts.
-solargraph = { formatting = true }
-
-# How what servers pick out looks. A selector is a token type, or * for any,
-# then any modifiers, each after a dot; several, separated by commas, share a
-# style. A style sets light and dark colours, bold, italic, underline and
-# strikethrough, each from the most specific rule that sets it, and of those,
-# the last. A theme given replaces this one whole.
+# How Craft looks.
 [theme]
-"function, method" = { light = "#1c71d8", dark = "#62a0ea" }
-"macro, decorator" = { light = "#4e57ba", dark = "#7d8ac7" }
-"class, enum, interface, struct, type, typeAlias, typeParameter, union, builtinType" = { light = "#218787", dark = "#5bc8af", bold = true }
-"enumMember, const, constant, static" = { light = "#4e57ba", dark = "#7d8ac7" }
-namespace = { light = "#986a44", dark = "#cdab8f" }
+# "light", "dark", or "system" for the system's style.
+style = "system"
+
+# The colour scheme text is shown in, by its GtkSourceView id, such as "kate"
+# or "oblivion", or one in ~/.local/share/gtksourceview-5/styles; or
+# { light = "…", dark = "…" } for one in each style. A scheme with light and
+# dark variants shows the one that suits the style.
+scheme = "Adwaita"
+
+# How the scheme shows each kind of text, over what it says, by its
+# GtkSourceView style: one of every language's, such as keyword, string or
+# comment, or a language's own, such as "rust:attribute", or one of the
+# editor's, such as text, selection or current-line. A style sets a colour,
+# a background colour, bold, italic, underline and strikethrough; what it
+# leaves out, the scheme says.
+[theme.syntax]
+# keyword = { color = { light = "#a51d2d", dark = "#f66151" }, bold = true }
+# comment = { italic = true }
+# "rust:attribute" = { color = "#986a44" }
+# text = { background = { dark = "#1e1e1e" } }
+
+# How what servers pick out looks, over the scheme's colours. A selector is a
+# token type, or * for any, then any modifiers, each after a dot; several,
+# separated by commas, share a style, which sets what a style in
+# [theme.syntax] does, each from the most specific rule that sets it, and of
+# those, the last. A language's tokens, in [languages], go over these. Tokens
+# given replace these whole.
+[theme.tokens]
+"function, method" = { color = { light = "#1c71d8", dark = "#62a0ea" } }
+"macro, decorator" = { color = { light = "#4e57ba", dark = "#7d8ac7" } }
+"class, enum, interface, struct, type, typeAlias, typeParameter, union, builtinType" = { color = { light = "#218787", dark = "#5bc8af" }, bold = true }
+"enumMember, const, constant, static" = { color = { light = "#4e57ba", dark = "#7d8ac7" } }
+namespace = { color = { light = "#986a44", dark = "#cdab8f" } }
 "*.mutable" = { underline = true }
 "*.deprecated" = { strikethrough = true }
 
-# Themes for languages, by their LSP or GtkSourceView id, over [theme].
-[themes]
-# rust = { function = { light = "#c64600", dark = "#ffa348" } }
-
-# Colours, here and below, are as CSS writes them, or { light = "…",
-# dark = "…" }. The colours that underline problems, the scheme's if unset.
-[underlines]
-# error = "#e01b24"
-# warning = "#e5a50a"
-# information = "#3584e4"
-# hint = "#8c8c8c"
-
 # Craft's own colours, made from Adwaita's if unset.
-[colors]
-# Text of lines added and removed in a diff, and behind them.
-# diff_added = "…"
-# diff_added_background = "…"
-# diff_removed = "…"
-# diff_removed_background = "…"
-# Text of a diff's hunk headers, and the rule after each.
-# diff_hunk = "…"
-# diff_rule = "…"
+[theme.colors]
 # The tint over hovers and the completion popup.
 # hover = "…"
 # Behind the selected match when searching.
@@ -218,3 +90,221 @@ namespace = { light = "#986a44", dark = "#cdab8f" }
 # changed_stripes = "…"
 # The count of errors, on the colour of errors.
 # error_count = "…"
+
+# The colours of diffs.
+[theme.colors.diff]
+# Text of lines added and removed, and behind them.
+# added = "…"
+# added_background = "…"
+# removed = "…"
+# removed_background = "…"
+# Text of hunk headers, and the rule after each.
+# hunk = "…"
+# rule = "…"
+
+# The colours that underline problems, the scheme's if unset.
+[theme.colors.underlines]
+# error = "#e01b24"
+# warning = "#e5a50a"
+# information = "#3584e4"
+# hint = "#8c8c8c"
+
+# Each language's settings, by its LSP or GtkSourceView id:
+#   servers, its language servers, by name, from [servers], in the order they
+#     are asked: what one server answers, such as completions, comes from the
+#     first that offers it; problems and fixes come from all. A list of names
+#     in their place runs the first found on the project's PATH. Languages
+#     given the same server share it; [] is none. One of these not found is
+#     an error only if none of the language's are.
+#   indent, in place of the editor's.
+#   tokens, how what servers pick out looks, over [theme.tokens].
+[languages]
+ada.servers = ["ada_language_server"]
+astro.servers = ["astro-ls"]
+automake.servers = ["autotools-language-server"]
+awk.servers = ["awk-language-server"]
+bibtex.servers = ["texlab"]
+blueprint.servers = ["blueprint-compiler"]
+c.servers = ["clangd"]
+cmake.servers = [["neocmakelsp", "cmake-language-server"]]
+cpp.servers = ["clangd"]
+csharp.servers = [["OmniSharp", "csharp-ls"]]
+css.servers = ["vscode-css-language-server"]
+cuda-cpp.servers = ["clangd"]
+d.servers = ["serve-d"]
+dart.servers = ["dart"]
+dockerfile.servers = ["docker-langserver"]
+dot.servers = ["dot-language-server"]
+dtd.servers = ["lemminx"]
+elixir.servers = [["expert", "elixir-ls"]]
+erb.servers = [["ruby-lsp", "solargraph"]]
+erlang.servers = ["elp"]
+fish.servers = ["fish-lsp"]
+forth.servers = ["forth-lsp"]
+fortran.servers = ["fortls"]
+fsharp.servers = ["fsautocomplete"]
+glsl.servers = [["glsl_analyzer", "glslls"]]
+go.servers = ["gopls"]
+groovy.servers = ["groovy-language-server"]
+haskell.servers = ["haskell-language-server"]
+# SuperHTML for what is wrong with the HTML itself, which the other leaves.
+html.servers = ["vscode-html-language-server", "superhtml"]
+htmldjango.servers = ["djlsp"]
+java.servers = ["jdtls"]
+# TypeScript 7's own server, or else, as for older versions, vtsls.
+javascript.servers = [["tsc", "vtsls", "typescript-language-server"]]
+javascriptreact.servers = [["tsc", "vtsls", "typescript-language-server"]]
+json.servers = ["vscode-json-language-server"]
+julia.servers = ["julia"]
+kotlin.servers = [["kotlin-lsp", "kotlin-language-server"]]
+latex.servers = ["texlab"]
+lean.servers = [["lake", "lean"]]
+less.servers = ["vscode-css-language-server"]
+lhaskell.servers = ["haskell-language-server"]
+lua.servers = ["lua-language-server"]
+m4.servers = ["autotools-language-server"]
+makefile.servers = ["autotools-language-server"]
+markdown.servers = ["marksman", "rumdl"]
+matlab.servers = ["matlab-language-server"]
+meson.servers = ["mesonlsp"]
+nix.servers = [["nixd", "nil"]]
+objective-c.servers = ["clangd"]
+ocaml.servers = ["ocamllsp"]
+opencl.servers = ["clangd"]
+pascal.servers = ["pasls"]
+perl.servers = ["perlnavigator"]
+php.servers = [["phpactor", "intelephense"]]
+prolog.servers = ["swipl"]
+proto.servers = [["protols", "buf"]]
+puppet.servers = ["puppet-languageserver"]
+python.servers = [["basedpyright-langserver", "pyright-langserver", "ty", "pylsp"], "ruff"]
+r.servers = ["R"]
+reason.servers = ["ocamllsp"]
+restructuredtext.servers = ["esbonio"]
+rpmspec.servers = ["rpm_lsp_server"]
+ruby.servers = [["ruby-lsp", "solargraph"]]
+# Clippy too, where its settings say to check with it.
+rust.servers = ["rust-analyzer"]
+scala.servers = ["metals"]
+scss.servers = ["vscode-css-language-server"]
+# ShellCheck and shfmt too, where they are installed.
+shellscript.servers = ["bash-language-server"]
+sml.servers = ["millet-ls"]
+solidity.servers = [["nomicfoundation-solidity-language-server", "vscode-solidity-server", "solc"]]
+sql.servers = ["sqls"]
+swift.servers = ["sourcekit-lsp"]
+systemverilog.servers = [["verible-verilog-ls", "svls"]]
+tcl.servers = ["tclsp"]
+terraform.servers = ["terraform-ls", "tflint"]
+toml.servers = [["taplo", "tombi"]]
+twig.servers = ["twiggy-language-server"]
+typescript.servers = [["tsc", "vtsls", "typescript-language-server"]]
+typescriptreact.servers = [["tsc", "vtsls", "typescript-language-server"]]
+vala.servers = ["vala-language-server"]
+verilog.servers = [["verible-verilog-ls", "svls"]]
+vhdl.servers = ["vhdl_ls"]
+xml.servers = ["lemminx"]
+xsl.servers = ["lemminx"]
+yaml.servers = ["yaml-language-server"]
+yara.servers = [["yr-ls", "yls"]]
+zig.servers = ["zls"]
+# makefile.indent = "tabs"
+# yaml.indent = 2
+# rust.tokens = { function = { color = { light = "#c64600", dark = "#ffa348" } } }
+
+# Each language server, by name: by default, the name of its program, which
+# runs it without arguments unless given otherwise.
+#   command, the command line that runs it, or a list of them, to run the
+#     first found on the project's PATH.
+#   settings, as its documentation gives them, under the names of their
+#     sections, such as "rust-analyzer" or "yaml".
+#   initialization, what it is told as it starts, its initialization options,
+#     as its documentation gives them.
+[servers]
+astro-ls.command = ["astro-ls", "--stdio"]
+basedpyright-langserver.command = ["basedpyright-langserver", "--stdio"]
+bash-language-server.command = ["bash-language-server", "start"]
+blueprint-compiler.command = ["blueprint-compiler", "lsp"]
+buf.command = ["buf", "lsp", "serve"]
+dart.command = ["dart", "language-server"]
+docker-langserver.command = ["docker-langserver", "--stdio"]
+dot-language-server.command = ["dot-language-server", "--stdio"]
+elp.command = ["elp", "server"]
+expert.command = ["expert", "--stdio"]
+fish-lsp.command = ["fish-lsp", "start"]
+glslls.command = ["glslls", "--stdin"]
+intelephense.command = ["intelephense", "--stdio"]
+julia.command = ["julia", "--startup-file=no", "--history-file=no", "--quiet", "-e", "using LanguageServer; runserver()"]
+kotlin-lsp.command = ["kotlin-lsp", "--stdio"]
+lake.command = ["lake", "serve"]
+lean.command = ["lean", "--server"]
+marksman.command = ["marksman", "server"]
+matlab-language-server.command = ["matlab-language-server", "--stdio"]
+mesonlsp.command = ["mesonlsp", "--lsp"]
+nomicfoundation-solidity-language-server.command = ["nomicfoundation-solidity-language-server", "--stdio"]
+OmniSharp.command = ["OmniSharp", "--languageserver"]
+perlnavigator.command = ["perlnavigator", "--stdio"]
+phpactor.command = ["phpactor", "language-server"]
+puppet-languageserver.command = ["puppet-languageserver", "--stdio"]
+pyright-langserver.command = ["pyright-langserver", "--stdio"]
+R.command = ["R", "--no-echo", "-e", "languageserver::run()"]
+rpm_lsp_server.command = ["rpm_lsp_server", "--stdio"]
+ruff.command = ["ruff", "server"]
+rumdl.command = ["rumdl", "server"]
+solc.command = ["solc", "--lsp"]
+superhtml.command = ["superhtml", "lsp"]
+swipl.command = ["swipl", "-g", "use_module(library(lsp_server)).", "-g", "lsp_server:main", "-t", "halt", "--", "stdio"]
+taplo.command = ["taplo", "lsp", "stdio"]
+terraform-ls.command = ["terraform-ls", "serve"]
+tflint.command = ["tflint", "--langserver"]
+tombi.command = ["tombi", "lsp"]
+# TypeScript 7's own server.
+tsc.command = ["tsc", "--lsp", "--stdio"]
+twiggy-language-server.command = ["twiggy-language-server", "--stdio"]
+ty.command = ["ty", "server"]
+typescript-language-server.command = ["typescript-language-server", "--stdio"]
+vscode-solidity-server.command = ["vscode-solidity-server", "--stdio"]
+vtsls.command = ["vtsls", "--stdio"]
+# rust-analyzer.settings.rust-analyzer.check.command = "clippy"
+
+# gopls picks things out only if told to as it starts, in releases to date.
+[servers.gopls]
+initialization.semanticTokens = true
+
+# The Haskell server picks things out only if told to, before 2.15.
+[servers.haskell-language-server]
+command = [["haskell-language-server-wrapper", "--lsp"], ["haskell-language-server", "--lsp"]]
+settings.haskell.plugin.semanticTokens.globalOn = true
+
+# neocmakelsp picks things out only if told to as it starts.
+[servers.neocmakelsp]
+command = ["neocmakelsp", "stdio"]
+initialization.semantic_token = true
+
+# nil formats only if given a formatter: nixfmt, as nixd uses unless told
+# otherwise.
+[servers.nil]
+settings.nil.formatting.command = ["nixfmt"]
+
+# Solargraph formats, with RuboCop, only if told to as it starts.
+[servers.solargraph]
+command = ["solargraph", "stdio"]
+initialization.formatting = true
+
+# The servers for HTML, CSS and JSON format only if told to, as they start.
+[servers.vscode-css-language-server]
+command = ["vscode-css-language-server", "--stdio"]
+initialization.provideFormatter = true
+
+[servers.vscode-html-language-server]
+command = ["vscode-html-language-server", "--stdio"]
+initialization.provideFormatter = true
+
+[servers.vscode-json-language-server]
+command = ["vscode-json-language-server", "--stdio"]
+initialization.provideFormatter = true
+
+# The YAML server formats only if told to.
+[servers.yaml-language-server]
+command = ["yaml-language-server", "--stdio"]
+settings.yaml.format.enable = true

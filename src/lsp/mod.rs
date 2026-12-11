@@ -141,8 +141,14 @@ struct Known {
     languages: HashMap<&'static str, (&'static str, Vec<usize>)>,
 }
 
-static KNOWN: LazyLock<Known> =
-    LazyLock::new(|| known(&config::get().servers, &config::defaults().servers));
+static KNOWN: LazyLock<Known> = LazyLock::new(|| {
+    let servers = Box::leak(Box::new(config::get().language_servers()));
+    known(servers, &DEFAULT_SERVERS)
+});
+
+/// Each language's servers as Craft's defaults give them.
+static DEFAULT_SERVERS: LazyLock<BTreeMap<String, Vec<config::Server>>> =
+    LazyLock::new(|| config::defaults().language_servers());
 
 /// The servers that `servers` gives languages, by either identifier, and
 /// which are Craft's `defaults`. Languages given the same server share it.
@@ -224,20 +230,16 @@ fn leaked(server: &config::Server) -> Commands {
 /// Whether Craft knows the language identified as `id`, by either
 /// identifier, as one with servers by default or as `GtkSourceView` does.
 fn is_known(id: &str) -> bool {
-    config::defaults().servers.contains_key(id)
-        || (LSP_IDS.iter()).any(|&(name, lsp)| name == id || lsp == id)
+    DEFAULT_SERVERS.contains_key(id) || (LSP_IDS.iter()).any(|&(name, lsp)| name == id || lsp == id)
 }
 
-/// What is wrong with the servers, themes and indents the configuration
-/// gives for languages: languages that there are none of.
+/// What is wrong with the languages the configuration gives settings for:
+/// those that there are none of.
 pub fn config_errors() -> impl Iterator<Item = String> {
     let languages = sourceview::LanguageManager::default();
-    let config = config::get();
-    let ids = (config.servers.keys().map(|id| ("servers", id)))
-        .chain(config.themes.keys().map(|id| ("themes", id)))
-        .chain(config.indents.keys().map(|id| ("indents", id)));
-    ids.filter(move |(_, id)| !is_known(id) && languages.language(id).is_none())
-        .map(|(setting, id)| format!("{setting}: there is no language “{id}”"))
+    (config::get().languages.keys())
+        .filter(move |id| !is_known(id) && languages.language(id).is_none())
+        .map(|id| format!("languages.{id}: there is no language “{id}”"))
 }
 
 /// A window's language servers, by server.
@@ -484,9 +486,9 @@ mod tests {
 
     /// The servers that `json` gives languages, over Craft's defaults.
     fn given(json: &str) -> Known {
-        let mut servers = config::defaults().servers.clone();
+        let mut servers = DEFAULT_SERVERS.clone();
         servers.extend(serde_json::from_str::<BTreeMap<_, _>>(json).unwrap());
-        known(Box::leak(Box::new(servers)), &config::defaults().servers)
+        known(Box::leak(Box::new(servers)), &DEFAULT_SERVERS)
     }
 
     /// The names of the servers of the `GtkSourceView` language `name`, in
@@ -562,7 +564,7 @@ mod tests {
     #[test]
     fn identifiers_map_onto_defaults() {
         for &(name, lsp) in LSP_IDS {
-            assert!(config::defaults().servers.contains_key(lsp), "{name}");
+            assert!(DEFAULT_SERVERS.contains_key(lsp), "{name}");
             assert_eq!(lsp_id(name), lsp);
         }
         assert_eq!(lsp_id("rust"), "rust");

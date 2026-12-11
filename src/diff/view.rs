@@ -66,12 +66,13 @@ impl View {
         let bottom = visible.y() + visible.height();
         let right = (visible.x() + visible.width()) as f32 - GAP;
         let dark = adw::StyleManager::default().is_dark();
-        let color = crate::config::color(crate::config::get().colors.diff_rule.as_ref(), dark)
-            .unwrap_or_else(|| {
-                let mut color = self.color();
-                color.set_alpha(color.alpha() * 0.15);
-                color
-            });
+        let color =
+            crate::config::color(crate::config::get().theme.colors.diff.rule.as_ref(), dark)
+                .unwrap_or_else(|| {
+                    let mut color = self.color();
+                    color.set_alpha(color.alpha() * 0.15);
+                    color
+                });
         let (mut line, _) = self.line_at_y(visible.y());
         loop {
             let (top, _) = self.line_yrange(&line);
