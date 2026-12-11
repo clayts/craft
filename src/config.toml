@@ -1,7 +1,7 @@
 # Craft's settings as they are by default: the one place they are given.
 # ~/.config/craft/config.toml says otherwise, in this form. A setting given
-# there replaces this one; in the tables that list things by name, such as
-# [servers] or [colors], each thing given replaces that one alone. Settings
+# there replaces this one, but for a table, such as [servers] or [settings],
+# where each thing given replaces that one alone, all the way down. Settings
 # shown commented out are unset unless given.
 
 # true for dark, false for light; unset, the system's style.
@@ -61,7 +61,7 @@ c = [["clangd"]]
 cmake = [[["neocmakelsp", "stdio"], ["cmake-language-server"]]]
 cpp = [["clangd"]]
 csharp = [[["OmniSharp", "--languageserver"], ["csharp-ls"]]]
-css = [["vscode-css-language-server", "--stdio"], ["biome", "lsp-proxy"]]
+css = [["vscode-css-language-server", "--stdio"]]
 cuda-cpp = [["clangd"]]
 d = [["serve-d"]]
 dart = [["dart", "language-server"]]
@@ -149,7 +149,7 @@ zig = [["zls"]]
 # What each server is told as it starts, its initialization options, as its
 # documentation gives them, in a table named after its program.
 [initialization]
-# Without these, the servers for HTML, CSS and JSON leave formatting to others.
+# The servers for HTML, CSS and JSON format only if told to, as they start.
 vscode-html-language-server = { provideFormatter = true }
 vscode-css-language-server = { provideFormatter = true }
 vscode-json-language-server = { provideFormatter = true }

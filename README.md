@@ -112,7 +112,7 @@ what a server runs itself, where it is installed.
 | Python                            | basedpyright, pyright, ty or pylsp; Ruff                |                   |
 | JavaScript, TypeScript, JSX, TSX  | TypeScript 7's tsc, vtsls or typescript-language-server |                   |
 | JSON                              | vscode-json-language-server                             |                   |
-| CSS                               | vscode-css-language-server; Biome                       |                   |
+| CSS                               | vscode-css-language-server                              |                   |
 | SCSS, Less                        | vscode-css-language-server                              |                   |
 | HTML                              | vscode-html-language-server; SuperHTML                  |                   |
 | Markdown                          | Marksman; rumdl                                         |                   |
@@ -184,9 +184,9 @@ What only one server can answer, such as completion, a description of what is
 under the pointer, renaming or formatting, is asked of the first of a file's
 servers that says it does it, in their order. So the later ones format files
 that the first does not, as rumdl does Markdown and Ruff Python, while
-SuperHTML and Biome only check what the HTML and CSS servers format. Of Craft's
-own choices, one not found is an error only if none of its language's servers
-is found. rust-analyzer runs clippy where its settings say to, as `settings` in
+SuperHTML only checks HTML, which the HTML server formats. Of Craft's own
+choices, one not found is an error only if none of its language's servers is
+found. rust-analyzer runs clippy where its settings say to, as `settings` in
 the configuration shows.
 
 ## Configuration
@@ -194,14 +194,14 @@ the configuration shows.
 Every setting, its default and what it does is in
 [`src/config.toml`](src/config.toml). Craft reads `~/.config/craft/config.toml`
 over it as it starts, or `config.toml` in `$XDG_CONFIG_HOME/craft` where that
-is set. A setting given replaces the default, but for the tables that list
-things by name, `indents`, `servers`, `settings`, `initialization`, `themes`,
-`underlines` and `colors`, where each thing given replaces that one alone, the
-rest staying as they are. A setting Craft does not know is an error. If the
-file cannot be read or used, Craft starts with the defaults, and the first
-window says what is wrong with it, and where, as it does of a setting that
-cannot be used, such as a language there is none of. A `config.json` from
-before Craft read TOML is pointed out, but not read.
+is set. A setting given replaces the default, but for a table, such as
+`servers` or `settings`, where each thing given replaces that one alone, all
+the way down, the rest staying as they are: a setting for a server leaves the
+others Craft gives it. Only `theme` replaces the default whole. A setting Craft
+does not know is an error. If the file cannot be read or used, Craft starts
+with the defaults, and the first window says what is wrong with it, and where,
+as it does of a setting that cannot be used, such as a language there is none
+of. A `config.json` from before Craft read TOML is pointed out, but not read.
 
 ```toml
 dark = true

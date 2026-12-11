@@ -486,7 +486,7 @@ mod tests {
         );
         assert_eq!(needed("markdown", 1), &Vec::<Vec<Commands>>::new());
         assert_eq!(needed("rust", 0), &[Vec::<Commands>::new()]);
-        assert_eq!(needed("css", 1), &Vec::<Vec<Commands>>::new());
+        assert_eq!(needed("html", 1), &Vec::<Vec<Commands>>::new());
     }
 
     #[test]

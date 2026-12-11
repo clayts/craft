@@ -328,22 +328,34 @@ fn read(path: &Path, old: &Path) -> Result<Config, String> {
 }
 
 /// The configuration that `toml` gives over the defaults: each of its
-/// settings in place of the default's, but for those that are tables, other
-/// than the theme, whose entries it gives in place of the default's each.
+/// settings in place of the default's, but for tables, other than the
+/// theme, where each of its entries is given so over the default's.
 fn parse(toml: &str) -> Result<Config, String> {
     let given: Table = toml::from_str(toml).map_err(|err| err.to_string())?;
     let mut settings = DEFAULT.1.clone();
     for (key, value) in given {
-        match (settings.get_mut(&key), value) {
-            (Some(Value::Table(entries)), Value::Table(given)) if key != "theme" => {
-                entries.extend(given);
-            }
-            (_, value) => {
-                settings.insert(key, value);
-            }
+        if key == "theme" {
+            settings.insert(key, value);
+        } else {
+            over(&mut settings, key, value);
         }
     }
     deserialize(Value::Table(settings))
+}
+
+/// Gives `table` `value` for `key`, each entry of it over `table`'s, where
+/// both are tables, or else in place of what it had.
+fn over(table: &mut Table, key: String, value: Value) {
+    match (table.get_mut(&key), value) {
+        (Some(Value::Table(entries)), Value::Table(given)) => {
+            for (key, value) in given {
+                over(entries, key, value);
+            }
+        }
+        (_, value) => {
+            table.insert(key, value);
+        }
+    }
 }
 
 /// What `settings` give, or else what is wrong with them, and where.
@@ -396,7 +408,6 @@ mod tests {
         assert!(config.theme.get("*.mutable").is_some());
         assert!(config.themes.is_empty());
         assert_eq!(config.servers["rust"], [server(&[&["rust-analyzer"]])]);
-        assert!(config.settings.is_empty());
         assert_eq!(config.scheme, Shaded::One("Adwaita".to_owned()));
         assert_eq!(config.underlines.error, None);
         assert_eq!(config.colors.hover, None);
@@ -494,16 +505,33 @@ mod tests {
 
     #[test]
     fn servers_format_html_css_and_json() {
-        let config = parse("initialization.taplo = { x = 1 }").unwrap();
+        let config = parse(
+            "
+                initialization.taplo = { x = 1 }
+                settings.vscode-html-language-server.html.format.wrapLineLength = 100
+            ",
+        )
+        .unwrap();
         for program in [
             "vscode-html-language-server",
-            "/bin/vscode-json-language-server",
+            "/bin/vscode-css-language-server",
         ] {
-            let options = config.initialization(program).unwrap();
-            assert_eq!(options["provideFormatter"], true);
+            assert_eq!(
+                config.initialization(program).unwrap()["provideFormatter"],
+                true
+            );
         }
+        // An option given leaves the others.
+        let json = parse("initialization.vscode-json-language-server.x = 1").unwrap();
+        let json = json.initialization("vscode-json-language-server").unwrap();
+        assert_eq!(
+            (&json["provideFormatter"], &json["x"]),
+            (&true.into(), &1.into())
+        );
         assert_eq!(config.initialization("taplo").unwrap()["x"], 1);
         assert!(config.initialization("gopls").is_none());
+        let html = &config.settings("vscode-html-language-server").unwrap()["html"];
+        assert_eq!(html["format"]["wrapLineLength"], 100);
     }
 
     #[test]
