@@ -1238,6 +1238,10 @@ impl lsp::Listener for Listener {
         self.notices.forget(server);
     }
 
+    fn forgot(&self, server: &str, error: &str) {
+        self.notices.forget_failure(server, error);
+    }
+
     fn running(&self, any: bool) {
         if let Some(window) = self.window.upgrade() {
             window.set_running(any);

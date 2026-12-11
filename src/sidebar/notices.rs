@@ -1,6 +1,7 @@
 //! What a window's language servers say of themselves, listed at the top of
 //! the Diagnostics page: each server at work, with the latest of what it
-//! does, then each failure, until dismissed or its server starts afresh.
+//! does, then each failure, until dismissed, its server starts afresh, or
+//! the text it was about changes.
 
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
@@ -105,6 +106,14 @@ impl Notices {
         self.remove(|notice| match notice {
             Notice::Failed { server: own, .. } => server.is_none_or(|server| own == server),
             Notice::Busy { .. } => false,
+        });
+    }
+
+    /// Forgets `server`'s failure, as `error` says, if listed.
+    pub fn forget_failure(&self, server: &str, error: &str) {
+        self.remove(|notice| {
+            matches!(notice, Notice::Failed { server: own, error: told, .. }
+                if own == server && told == error)
         });
     }
 

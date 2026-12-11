@@ -481,9 +481,11 @@ impl Document {
         }
     }
 
-    /// Sends the text after an edit, for servers that take whole texts: at
-    /// once, or once the user action, undo or redo it is part of is done.
+    /// Forgets the server's failures about the text before an edit, and
+    /// sends the text after it, for servers that take whole texts: at once,
+    /// or once the user action, undo or redo it is part of is done.
     fn replaced(&self) {
+        self.client.text_changed(&self.uri);
         if self.opened.get() && self.sync_kind() == Some(TextDocumentSyncKind::FULL) {
             if self.holds.get() > 0 {
                 self.unsent.set(true);
@@ -694,11 +696,15 @@ impl Document {
         let code = self.highlighting();
         async move {
             let (client, params) = request?;
+            let uri = params.text_document.uri.clone();
             let hover = client
-                .request::<HoverRequest>(HoverParams {
-                    text_document_position_params: params,
-                    work_done_progress_params: WorkDoneProgressParams::default(),
-                })
+                .request_about::<HoverRequest>(
+                    &uri,
+                    HoverParams {
+                        text_document_position_params: params,
+                        work_done_progress_params: WorkDoneProgressParams::default(),
+                    },
+                )
                 .await
                 .ok()??;
             let parts = match hover.contents {
@@ -774,7 +780,7 @@ impl Document {
         spaces: bool,
     ) -> impl Future<Output = Option<Vec<TextEdit>>> + use<> {
         let formats = self.formats();
-        let client = Rc::clone(&self.client);
+        let (client, uri) = (Rc::clone(&self.client), self.uri.clone());
         let params = DocumentFormattingParams {
             text_document: self.identifier(),
             options: formatting_options(tab_size, spaces, true),
@@ -784,7 +790,10 @@ impl Document {
             if !formats {
                 return None;
             }
-            client.request::<Formatting>(params).await.ok()?
+            client
+                .request_about::<Formatting>(&uri, params)
+                .await
+                .ok()?
         }
     }
 
@@ -799,7 +808,7 @@ impl Document {
         spaces: bool,
     ) -> impl Future<Output = Option<Vec<TextEdit>>> + use<> {
         let formats = self.formats_range();
-        let client = Rc::clone(&self.client);
+        let (client, uri) = (Rc::clone(&self.client), self.uri.clone());
         let encoding = client.encoding();
         let params = DocumentRangeFormattingParams {
             text_document: self.identifier(),
@@ -811,7 +820,10 @@ impl Document {
             if !formats {
                 return None;
             }
-            client.request::<RangeFormatting>(params).await.ok()?
+            client
+                .request_about::<RangeFormatting>(&uri, params)
+                .await
+                .ok()?
         }
     }
 
@@ -849,13 +861,17 @@ impl Document {
             let Some((client, params)) = request else {
                 return Vec::new();
             };
+            let uri = params.text_document.uri.clone();
             let found = client
-                .request::<SelectionRangeRequest>(SelectionRangeParams {
-                    text_document: params.text_document,
-                    positions: vec![params.position],
-                    work_done_progress_params: WorkDoneProgressParams::default(),
-                    partial_result_params: PartialResultParams::default(),
-                })
+                .request_about::<SelectionRangeRequest>(
+                    &uri,
+                    SelectionRangeParams {
+                        text_document: params.text_document,
+                        positions: vec![params.position],
+                        work_done_progress_params: WorkDoneProgressParams::default(),
+                        partial_result_params: PartialResultParams::default(),
+                    },
+                )
                 .await;
             let mut ranges = Vec::new();
             let mut next = found
@@ -987,15 +1003,19 @@ impl Document {
         let request = self.position_request(iter, refers);
         async move {
             let (client, params) = request?;
+            let uri = params.text_document.uri.clone();
             client
-                .request::<References>(ReferenceParams {
-                    text_document_position: params,
-                    context: ReferenceContext {
-                        include_declaration: false,
+                .request_about::<References>(
+                    &uri,
+                    ReferenceParams {
+                        text_document_position: params,
+                        context: ReferenceContext {
+                            include_declaration: false,
+                        },
+                        work_done_progress_params: WorkDoneProgressParams::default(),
+                        partial_result_params: PartialResultParams::default(),
                     },
-                    work_done_progress_params: WorkDoneProgressParams::default(),
-                    partial_result_params: PartialResultParams::default(),
-                })
+                )
                 .await
                 .ok()?
         }
@@ -1013,12 +1033,16 @@ impl Document {
         let name = name.to_owned();
         async move {
             let (client, params) = request.ok_or(Some("the language server cannot rename"))?;
+            let uri = params.text_document.uri.clone();
             client
-                .request::<Rename>(RenameParams {
-                    text_document_position: params,
-                    new_name: name,
-                    work_done_progress_params: WorkDoneProgressParams::default(),
-                })
+                .request_about::<Rename>(
+                    &uri,
+                    RenameParams {
+                        text_document_position: params,
+                        new_name: name,
+                        work_done_progress_params: WorkDoneProgressParams::default(),
+                    },
+                )
                 .await
                 .map_err(|_| None)
         }
@@ -1050,12 +1074,16 @@ impl Document {
                 is_retrigger: retrigger,
                 active_signature_help: None,
             };
+            let uri = params.text_document.uri.clone();
             client
-                .request::<SignatureHelpRequest>(SignatureHelpParams {
-                    context: Some(context),
-                    text_document_position_params: params,
-                    work_done_progress_params: WorkDoneProgressParams::default(),
-                })
+                .request_about::<SignatureHelpRequest>(
+                    &uri,
+                    SignatureHelpParams {
+                        context: Some(context),
+                        text_document_position_params: params,
+                        work_done_progress_params: WorkDoneProgressParams::default(),
+                    },
+                )
                 .await
                 .ok()?
         }
@@ -1078,13 +1106,17 @@ impl Document {
         let request = self.position_request(iter, completes);
         async move {
             let (client, position) = request?;
+            let uri = position.text_document.uri.clone();
             client
-                .request::<Completion>(CompletionParams {
-                    text_document_position: position,
-                    work_done_progress_params: WorkDoneProgressParams::default(),
-                    partial_result_params: PartialResultParams::default(),
-                    context: Some(context),
-                })
+                .request_about::<Completion>(
+                    &uri,
+                    CompletionParams {
+                        text_document_position: position,
+                        work_done_progress_params: WorkDoneProgressParams::default(),
+                        partial_result_params: PartialResultParams::default(),
+                        context: Some(context),
+                    },
+                )
                 .await
                 .ok()?
         }
@@ -1100,8 +1132,13 @@ impl Document {
     ) -> Option<impl Future<Output = Option<CompletionItem>> + use<>> {
         let resolvable = item.additional_text_edits.is_none() && item.data.is_some();
         (resolvable && self.opened.get()).then(|| {
-            let (client, item) = (Rc::clone(&self.client), item.clone());
-            async move { client.request::<ResolveCompletionItem>(item).await.ok() }
+            let (client, uri, item) = (Rc::clone(&self.client), self.uri.clone(), item.clone());
+            async move {
+                (client
+                    .request_about::<ResolveCompletionItem>(&uri, item)
+                    .await)
+                    .ok()
+            }
         })
     }
 
@@ -1230,12 +1267,16 @@ impl Document {
             let Some((client, params)) = request else {
                 return Vec::new();
             };
+            let uri = params.text_document.uri.clone();
             let response = client
-                .request::<R>(GotoDefinitionParams {
-                    text_document_position_params: params,
-                    work_done_progress_params: WorkDoneProgressParams::default(),
-                    partial_result_params: PartialResultParams::default(),
-                })
+                .request_about::<R>(
+                    &uri,
+                    GotoDefinitionParams {
+                        text_document_position_params: params,
+                        work_done_progress_params: WorkDoneProgressParams::default(),
+                        partial_result_params: PartialResultParams::default(),
+                    },
+                )
                 .await;
             match response {
                 Ok(Some(GotoDefinitionResponse::Scalar(location))) => vec![location],
@@ -1306,6 +1347,8 @@ impl Drop for Document {
         // What it pulled is for it alone to clear, unlike what the server
         // publishes, which it clears itself, as it no longer has the file.
         (self.client).diagnosed(&self.uri, None, Vec::new(), Given::Pulled);
+        // Nor is what it failed at about any text it still shows.
+        self.client.text_changed(&self.uri);
         self.client.remove(&self.uri, self);
     }
 }

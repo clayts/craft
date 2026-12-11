@@ -635,18 +635,34 @@ impl Client {
         R::Result: DeserializeOwned,
     {
         let result = self.ask::<R>(params).await;
-        match &result {
-            Err(Error::Server(err)) if !is_routine(err.code) => {
-                let failed = format!("{} failed: {}", R::METHOD, err.message);
-                self.status.error(self.name(), &failed);
-            }
-            Err(Error::Invalid(err)) => {
-                let invalid = format!("{} gave an invalid answer: {err}", R::METHOD);
-                self.status.error(self.name(), &invalid);
-            }
-            _ => {}
+        if let Some(failure) = failure::<R, _>(&result) {
+            self.status.error(self.name(), &failure);
         }
         result
+    }
+
+    /// Sends a request about the text of the file at `uri`, as
+    /// [`Self::request`] does, telling of the server's failing to answer it
+    /// until that text changes, as it was about the text before.
+    pub(super) async fn request_about<R: Request>(
+        &self,
+        uri: &Uri,
+        params: R::Params,
+    ) -> Result<R::Result, Error>
+    where
+        R::Result: DeserializeOwned,
+    {
+        let result = self.ask::<R>(params).await;
+        if let Some(failure) = failure::<R, _>(&result) {
+            self.status.error_about(self.name(), &failure, uri);
+        }
+        result
+    }
+
+    /// Forgets the server's failures about the text of the file at `uri`, as
+    /// it has changed, or the file is closed.
+    pub(super) fn text_changed(&self, uri: &Uri) {
+        self.status.changed(self.name(), uri);
     }
 
     /// Sends a request and waits for its response, as [`Self::request`], but
@@ -1355,6 +1371,18 @@ fn empty_dir() -> io::Result<PathBuf> {
     std::fs::create_dir_all(&dir)?;
     std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500))?;
     Ok(dir)
+}
+
+/// What to tell of the server's failing to answer the request `R`, as it
+/// came to `result`, if anything.
+fn failure<R: Request, T>(result: &Result<T, Error>) -> Option<String> {
+    match result {
+        Err(Error::Server(err)) if !is_routine(err.code) => {
+            Some(format!("{} failed: {}", R::METHOD, err.message))
+        }
+        Err(Error::Invalid(err)) => Some(format!("{} gave an invalid answer: {err}", R::METHOD)),
+        _ => None,
+    }
 }
 
 /// Whether a server's error `code` says only that a request came to nothing
