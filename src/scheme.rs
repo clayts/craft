@@ -11,9 +11,6 @@ use lsp_types::DiagnosticSeverity;
 
 use crate::config::{self, Color, Shaded};
 
-/// The scheme, of whatever variant suits the style, unless another is named.
-const DEFAULT: &str = "Adwaita";
-
 /// Underline colours where neither the configuration nor the scheme gives
 /// one: Adwaita's red, yellow and blue, and a faint grey that shows on light
 /// and dark backgrounds alike.
@@ -24,24 +21,25 @@ const HINT: gdk::RGBA = gdk::RGBA::new(0.55, 0.55, 0.55, 0.9);
 
 /// The scheme for the dark style, or else the light one.
 pub fn for_style(dark: bool) -> Option<sourceview::StyleScheme> {
-    choose(config::get().scheme.as_ref(), dark)
+    choose(&config::get().scheme, dark)
 }
 
-/// The scheme `setting` gives for the dark style, or else the light one. A
-/// scheme named once, or none, gives its variant for the style, if it has
-/// one; a scheme named for the style is taken as it is.
-fn choose(setting: Option<&Shaded<String>>, dark: bool) -> Option<sourceview::StyleScheme> {
+/// The scheme `setting` gives for the dark style, or else the light one,
+/// the default's if it gives none that is installed. A scheme named once
+/// gives its variant for the style, if it has one; a scheme named for the
+/// style is taken as it is.
+fn choose(setting: &Shaded<String>, dark: bool) -> Option<sourceview::StyleScheme> {
     let manager = sourceview::StyleSchemeManager::default();
     let (name, follows) = match setting {
-        Some(Shaded::One(name)) => (Some(name), true),
-        Some(each) => (each.get(dark), false),
-        None => (None, true),
+        Shaded::One(name) => (Some(name), true),
+        each @ Shaded::Each { .. } => (each.get(dark), false),
     };
     let found = name.and_then(|name| manager.scheme(name));
     if let Some(scheme) = found.as_ref().filter(|_| !follows) {
         return Some(scheme.clone());
     }
-    let scheme = found.or_else(|| manager.scheme(DEFAULT))?;
+    let fallback = || (config::defaults().scheme.get(dark)).and_then(|name| manager.scheme(name));
+    let scheme = found.or_else(fallback)?;
     let wanted = if dark { "dark" } else { "light" };
     if (scheme.metadata("variant")).is_none_or(|variant| variant == wanted) {
         return Some(scheme);
@@ -59,9 +57,8 @@ fn choose(setting: Option<&Shaded<String>>, dark: bool) -> Option<sourceview::St
 pub fn errors() -> Vec<String> {
     let manager = sourceview::StyleSchemeManager::default();
     let names: Vec<&String> = match &config::get().scheme {
-        Some(Shaded::One(name)) => vec![name],
-        Some(Shaded::Each { light, dark }) => light.iter().chain(dark).collect(),
-        None => Vec::new(),
+        Shaded::One(name) => vec![name],
+        Shaded::Each { light, dark } => light.iter().chain(dark).collect(),
     };
     (names.into_iter())
         .filter(|name| manager.scheme(name).is_none())
@@ -326,25 +323,25 @@ mod tests {
     }
 
     fn schemes_follow_the_style() {
-        assert_eq!(id(choose(None, false)), "Adwaita");
-        assert_eq!(id(choose(None, true)), "Adwaita-dark");
+        assert_eq!(id(choose(&config::defaults().scheme, false)), "Adwaita");
+        assert_eq!(id(choose(&config::defaults().scheme, true)), "Adwaita-dark");
         let once = Shaded::One("solarized-light".to_owned());
-        assert_eq!(id(choose(Some(&once), false)), "solarized-light");
-        assert_eq!(id(choose(Some(&once), true)), "solarized-dark");
+        assert_eq!(id(choose(&once, false)), "solarized-light");
+        assert_eq!(id(choose(&once, true)), "solarized-dark");
         let each = Shaded::Each {
             light: Some("kate".to_owned()),
             dark: Some("classic".to_owned()),
         };
-        assert_eq!(id(choose(Some(&each), false)), "kate");
-        assert_eq!(id(choose(Some(&each), true)), "classic");
+        assert_eq!(id(choose(&each, false)), "kate");
+        assert_eq!(id(choose(&each, true)), "classic");
         let dark_only = Shaded::Each {
             light: None,
             dark: Some("oblivion".to_owned()),
         };
-        assert_eq!(id(choose(Some(&dark_only), false)), "Adwaita");
-        assert_eq!(id(choose(Some(&dark_only), true)), "oblivion");
+        assert_eq!(id(choose(&dark_only, false)), "Adwaita");
+        assert_eq!(id(choose(&dark_only, true)), "oblivion");
         let missing = Shaded::One("missing".to_owned());
-        assert_eq!(id(choose(Some(&missing), true)), "Adwaita-dark");
+        assert_eq!(id(choose(&missing, true)), "Adwaita-dark");
     }
 
     #[test]

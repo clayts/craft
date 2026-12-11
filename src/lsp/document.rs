@@ -599,7 +599,7 @@ impl Document {
         true
     }
 
-    /// Ranks the underlines of the file's server and linters by how bad what
+    /// Ranks the underlines of the file's servers by how bad what
     /// they underline is, over the other tags, so that where several
     /// overlap, the worst shows, whichever found it.
     fn rank_underlines(&self) {
@@ -651,8 +651,8 @@ impl Document {
         }
     }
 
-    /// Ranks `tag` below the diagnostics' underlines, its server's and its
-    /// linters', so that they show over any underline of its own.
+    /// Ranks `tag` below the diagnostics' underlines, those of each of the
+    /// file's servers, so that they show over any underline of its own.
     pub(super) fn rank_below_diagnostics(&self, tag: &gtk::TextTag) {
         let documents = (self.editor()).map_or_else(Vec::new, |editor| editor.documents());
         let lowest = (documents.iter())

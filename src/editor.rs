@@ -541,11 +541,7 @@ impl Editor {
         let id = language.as_ref().map(sourceview::Language::id);
         // As the configuration has it for the language, by GtkSourceView's
         // identifier, then by servers'.
-        let ids = id.as_deref().map(|id| {
-            let mut ids = vec![id];
-            ids.extend(crate::lsp::ids(id).map(|known| -> &str { known }));
-            ids
-        });
+        let ids = id.as_deref().map(|id| [id, crate::lsp::lsp_id(id)]);
         let indent = crate::config::get().indent(ids.into_iter().flatten());
         imp.view.set_tab_width(indent.width());
         imp.view
@@ -911,10 +907,10 @@ impl Editor {
         }
     }
 
-    /// Has the file's server format it, or else the first of its linters
-    /// that formats, if it answers in time and the text has not changed
-    /// meanwhile. While the server starts, neither does, as it may format,
-    /// and the file should be formatted one way.
+    /// Has the first of the file's servers that formats format it, if it
+    /// answers in time and the text has not changed meanwhile. While an
+    /// earlier server starts, none does, as it may format, and the file
+    /// should be formatted one way.
     pub async fn format(&self) {
         let Some(document) = self.serving(Document::formats) else {
             return;

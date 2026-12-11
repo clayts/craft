@@ -1,5 +1,5 @@
-//! Code actions: the right-click menu's submenu of what the language server
-//! and linters offer to do at the cursor, or with the selection.
+//! Code actions: the right-click menu's submenu of what the file's language
+//! servers offer to do at the cursor, or with the selection.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -89,7 +89,7 @@ impl Offered {
         gio::MenuItem::new_submenu(Some("Code _Actions"), &self.0.menu)
     }
 
-    /// Asks what `editor`'s server and linters offer to do with its
+    /// Asks what `editor`'s servers offer to do with its
     /// selection, or at its cursor, and lists it, preferred actions first.
     pub fn offer(&self, editor: &Editor) {
         self.withdraw();

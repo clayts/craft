@@ -250,7 +250,7 @@ impl Hover {
             return;
         };
         // Spaces have nothing to describe, but may have diagnostics, of what
-        // is missing there, as the server or linters find.
+        // is missing there, as its servers find.
         let messages: Vec<_> = (documents.iter())
             .flat_map(|document| document.diagnostics_at(&iter))
             .collect();

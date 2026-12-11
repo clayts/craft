@@ -19,24 +19,17 @@ use serde::{Deserialize, Deserializer};
 
 use crate::config::Color;
 
-/// Craft's own theme.
-const DEFAULT: &str = include_str!("theme.json");
-
 /// The themes in use, and why any of the configuration's could not be.
 static CURRENT: LazyLock<(Themes, Vec<String>)> = LazyLock::new(|| {
     let config = crate::config::get();
     let mut errors = Vec::new();
-    let general = match config.theme.as_deref().map(|json| Theme::parse(json.get())) {
-        Some(Ok(theme)) => theme,
-        Some(Err(err)) => {
-            errors.push(format!("Could not use the theme\n{err}"));
-            default()
-        }
-        None => default(),
-    };
+    let general = Theme::read(&config.theme).unwrap_or_else(|err| {
+        errors.push(format!("Could not use the theme\n{err}"));
+        default()
+    });
     let mut languages = BTreeMap::new();
     for (language, json) in &config.themes {
-        match Theme::parse(json.get()) {
+        match Theme::read(json) {
             Ok(theme) => {
                 languages.insert(language.clone(), theme);
             }
@@ -85,7 +78,7 @@ impl Themes {
 }
 
 fn default() -> Theme {
-    Theme::parse(DEFAULT).expect("Craft's own theme is valid")
+    Theme::read(&crate::config::defaults().theme).expect("Craft's own theme is valid")
 }
 
 /// A theme's rules, in the order written.
@@ -125,8 +118,14 @@ pub struct Look {
 }
 
 impl Theme {
-    fn parse(json: &str) -> serde_json::Result<Self> {
-        serde_json::from_str(json)
+    /// The theme `json` gives, or else what is wrong with it, and where.
+    fn read(json: &serde_json::Value) -> Result<Self, String> {
+        crate::config::deserialize(json)
+    }
+
+    #[cfg(test)]
+    fn parse(json: &str) -> Result<Self, String> {
+        Self::read(&serde_json::from_str(json).expect("JSON"))
     }
 
     /// How a token of type `kind` with `modifiers` looks, in dark or light.
@@ -339,7 +338,7 @@ mod tests {
 
     #[test]
     fn mistakes_are_explained() {
-        let error = |json| Theme::parse(json).unwrap_err().to_string();
+        let error = |json| Theme::parse(json).unwrap_err();
         assert!(error(r#"{ "function": { "light": "bleu" } }"#).contains("“bleu” is not a color"));
         assert!(error(r#"{ "function": { "colour": "red" } }"#).contains("unknown field `colour`"));
         assert!(error(r#"{ "function..mutable": {} }"#).contains("is not a selector"));
