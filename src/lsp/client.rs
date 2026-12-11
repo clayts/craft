@@ -509,14 +509,14 @@ impl Client {
             Ok(result) if matches!(*self.state.borrow(), State::Starting) => {
                 self.notify::<notification::Initialized>(lsp_types::InitializedParams {});
                 // For servers that wait to be told their settings, rather
-                // than ask.
-                if let Some(settings) = config::get().settings(self.command()) {
-                    self.notify::<notification::DidChangeConfiguration>(
-                        lsp_types::DidChangeConfigurationParams {
-                            settings: settings.clone(),
-                        },
-                    );
-                }
+                // than ask, even with none given, as Twiggy does before it
+                // formats or completes much.
+                let settings = config::get().settings(self.command()).cloned();
+                self.notify::<notification::DidChangeConfiguration>(
+                    lsp_types::DidChangeConfigurationParams {
+                        settings: settings.unwrap_or_else(|| serde_json::json!({})),
+                    },
+                );
                 self.state
                     .replace(State::Running(Rc::new(result.capabilities)));
                 self.changed();
