@@ -7,6 +7,7 @@ use adw::prelude::*;
 use gtk::glib;
 
 use crate::editor::Editor;
+use crate::lsp::Document;
 use crate::ui::prompt;
 use crate::window::Window;
 
@@ -16,7 +17,7 @@ pub fn rename(win: &Window) {
     let Some(editor) = win.current_editor() else {
         return;
     };
-    let Some(document) = editor.document() else {
+    let Some(document) = editor.serving(Document::renames) else {
         win.toast("No language server to rename with");
         return;
     };
@@ -88,8 +89,8 @@ pub fn rename_at(
     at: &gtk::TextIter,
     name: &str,
 ) -> impl Future<Output = bool> + use<> {
-    let request =
-        (editor.document()).map(|document| (document.rename(at, name), document.origin()));
+    let request = (editor.serving(Document::renames))
+        .map(|document| (document.rename(at, name), document.origin()));
     let generation = editor.generation();
     let editor = editor.downgrade();
     async move {

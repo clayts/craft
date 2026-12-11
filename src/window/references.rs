@@ -10,7 +10,7 @@ use gtk::{gio, glib, pango};
 use lsp_types::Location;
 
 use crate::editor::{Editor, line_end};
-use crate::lsp::Encoding;
+use crate::lsp::{Document, Encoding};
 use crate::ui::display_name;
 use crate::window::Window;
 
@@ -30,7 +30,7 @@ pub fn find(win: &Window) {
     let Some(editor) = win.current_editor() else {
         return;
     };
-    let Some(document) = editor.document() else {
+    let Some(document) = editor.serving(Document::finds_references) else {
         win.toast("No language server to find references with");
         return;
     };

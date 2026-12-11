@@ -14,7 +14,7 @@ use sourceview::prelude::*;
 use super::scan::Hit;
 use super::{Search, show_error};
 use crate::editor::Editor;
-use crate::lsp::Encoding;
+use crate::lsp::{Document, Encoding};
 use crate::sidebar::listing;
 
 /// A symbol whose references the page lists in place of matches, picked by
@@ -82,7 +82,7 @@ impl Search {
     /// what it is and where it starts, or says that there is none there.
     pub(super) fn pick(&self, editor: &Editor, iter: &gtk::TextIter) {
         let imp = self.imp();
-        let Some(document) = editor.document() else {
+        let Some(document) = editor.serving(Document::finds_symbols) else {
             imp.note.set("No language server for this file");
             self.refresh();
             return;
@@ -170,7 +170,7 @@ impl Search {
                 return;
             };
             symbol.editor.upgrade().map(|editor| {
-                (editor.document()).map(|document| {
+                (editor.serving(Document::finds_symbols)).map(|document| {
                     let at = editor.buffer().iter_at_mark(&symbol.mark);
                     let (references, definitions) =
                         (document.references(&at), document.definitions(&at));

@@ -76,10 +76,9 @@ mod imp {
         pub(super) on_disk: RefCell<Option<(i32, glib::GString)>>,
         /// Saves waiting for the one under way, to be told once it is done.
         pub(super) waiting: RefCell<Vec<futures_channel::oneshot::Sender<()>>>,
-        /// The file as its language server has it, if one is running.
-        pub(super) document: RefCell<Option<Rc<Document>>>,
-        /// The file as its language's linters see it.
-        pub(super) linters: RefCell<Vec<Rc<Document>>>,
+        /// The file as its language's servers have it, the first to be
+        /// asked first.
+        pub(super) documents: RefCell<Vec<Rc<Document>>>,
         /// The spellchecker, off until turned on in the menu.
         pub(super) spelling: OnceCell<libspelling::TextBufferAdapter>,
         /// The right-click menu's code actions.
@@ -213,8 +212,7 @@ mod imp {
 
         fn dispose(&self) {
             // While the view is intact for the document to detach from it.
-            self.document.take();
-            self.linters.take();
+            self.documents.take();
             // The editor's popovers, such as the hover's, as a bin unparents
             // only its child.
             let mut child = self.obj().first_child();
@@ -554,12 +552,12 @@ impl Editor {
             .cloned()
     }
 
-    /// Readies the menu as it opens: Go to Definition and Code Actions, where
-    /// the file's server or linters do them, and spelling corrections.
+    /// Readies the menu as it opens: Find Symbol, Format and Code Actions,
+    /// where the file's servers do them, and spelling corrections.
     fn menu_opening(&self) {
         let imp = self.imp();
-        let symbols = (self.document()).is_some_and(|document| document.finds_symbols());
-        let formats = self.formatter().is_some();
+        let symbols = self.serving(Document::finds_symbols).is_some();
+        let formats = self.serving(Document::formats).is_some();
         let actions = (self.documents().iter()).any(|document| document.offers_code_actions());
         if let (Some(section), Some(offered)) = (imp.server_section.get(), imp.code_actions.get()) {
             section.remove_all();
@@ -592,57 +590,46 @@ impl Editor {
         self.imp().buffer.language().map(|language| language.id())
     }
 
-    pub fn document(&self) -> Option<Rc<Document>> {
-        self.imp().document.borrow().clone()
-    }
-
-    /// Whether the file's server finds definitions.
+    /// Whether one of the file's servers finds definitions.
     pub fn finds_definitions(&self) -> bool {
-        (self.document()).is_some_and(|document| document.finds_definitions())
+        self.serving(Document::finds_definitions).is_some()
     }
 
-    pub fn set_document(&self, document: Option<Rc<Document>>) {
-        self.imp().document.replace(document);
-    }
-
-    pub fn set_linters(&self, linters: Vec<Rc<Document>>) {
-        self.imp().linters.replace(linters);
-    }
-
-    /// What formats the file: its server, if it does, or else, once the
-    /// server is known not to, or if there is none, the first of its linters
-    /// that does.
-    fn formatter(&self) -> Option<Rc<Document>> {
-        let imp = self.imp();
-        match imp.document.borrow().clone() {
-            Some(document) if document.formats() => return Some(document),
-            Some(document) if document.is_starting() => return None,
-            _ => {}
-        }
-        (imp.linters.borrow().iter())
-            .find(|linter| linter.formats())
-            .cloned()
-    }
-
-    /// The file as its server sees it, then as its linters do.
+    /// The file as its language's servers have it, the first to be asked
+    /// first.
     pub fn documents(&self) -> Vec<Rc<Document>> {
-        let imp = self.imp();
-        (imp.document.borrow().iter().cloned())
-            .chain(imp.linters.borrow().iter().cloned())
-            .collect()
+        self.imp().documents.borrow().clone()
+    }
+
+    pub fn set_documents(&self, documents: Vec<Rc<Document>>) {
+        self.imp().documents.replace(documents);
+    }
+
+    /// The first of the file's servers that does what `does` says of it,
+    /// unless one before it is still starting, and may yet do it. What
+    /// only one server can answer, such as what completes a word or where
+    /// something is defined, is asked of it.
+    pub fn serving(&self, does: impl Fn(&Document) -> bool) -> Option<Rc<Document>> {
+        for document in self.documents() {
+            if does(&document) {
+                return Some(document);
+            }
+            if document.is_starting() {
+                return None;
+            }
+        }
+        None
     }
 
     /// Puts `new` in the place of `old`, one of its documents, as their server
     /// restarts.
     pub fn replace_document(&self, old: &Rc<Document>, new: Rc<Document>) {
-        let imp = self.imp();
-        if (imp.document.borrow().as_ref()).is_some_and(|document| Rc::ptr_eq(document, old)) {
-            imp.document.replace(Some(new));
-            return;
-        }
-        let mut linters = imp.linters.borrow_mut();
-        if let Some(linter) = linters.iter_mut().find(|linter| Rc::ptr_eq(linter, old)) {
-            *linter = new;
+        let mut documents = self.imp().documents.borrow_mut();
+        if let Some(document) = documents
+            .iter_mut()
+            .find(|document| Rc::ptr_eq(document, old))
+        {
+            *document = new;
         }
     }
 
@@ -922,7 +909,7 @@ impl Editor {
     /// meanwhile. While the server starts, neither does, as it may format,
     /// and the file should be formatted one way.
     pub async fn format(&self) {
-        let Some(document) = self.formatter() else {
+        let Some(document) = self.serving(Document::formats) else {
             return;
         };
         let imp = self.imp();

@@ -419,7 +419,7 @@ fn iter_at_line(buffer: &sourceview::Buffer, line: u32) -> gtk::TextIter {
 
 /// Whether the server gives changes to its tokens, if it gives tokens at all,
 /// with the legend that says what their numbers mean.
-fn options(capabilities: &ServerCapabilities) -> Option<(bool, &SemanticTokensLegend)> {
+pub(super) fn options(capabilities: &ServerCapabilities) -> Option<(bool, &SemanticTokensLegend)> {
     let options = match capabilities.semantic_tokens_provider.as_ref()? {
         SemanticTokensServerCapabilities::SemanticTokensOptions(options) => options,
         SemanticTokensServerCapabilities::SemanticTokensRegistrationOptions(options) => {

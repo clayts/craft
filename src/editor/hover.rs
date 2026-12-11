@@ -14,7 +14,7 @@ use gtk::{gdk, glib, graphene, pango};
 use lsp_types::DiagnosticSeverity;
 
 use crate::editor::{Editor, iter_at_point, line_end};
-use crate::lsp::{Action, Encoding, code_spans};
+use crate::lsp::{Action, Document, Encoding, code_spans};
 use crate::sidebar::diagnostics::severity_icon;
 use crate::ui::calls;
 
@@ -239,7 +239,7 @@ impl Hover {
         let Some(editor) = self.editor() else {
             return;
         };
-        let document = editor.document();
+        let document = editor.serving(Document::describes);
         let documents = editor.documents();
         let spelling = editor.spelling();
         if documents.is_empty() && spelling.is_none() {

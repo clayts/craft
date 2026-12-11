@@ -34,8 +34,9 @@ use sourceview::prelude::*;
 use super::actions::{self, Action, Origin};
 use super::client::Client;
 use super::position::Cursor;
+use super::pull::{self, Puller};
 use super::semantic::Highlighter;
-use super::{Encoding, Shift, code, completion, markdown, severity, uri};
+use super::{Encoding, Shift, code, completion, markdown, semantic, severity, uri};
 use crate::editor::Editor;
 use crate::scheme::Underlines;
 
@@ -56,12 +57,35 @@ const SEVERITIES: [DiagnosticSeverity; 4] = [
     DiagnosticSeverity::ERROR,
 ];
 
+/// How a server gives diagnostics: publishing them as it finds them, or as
+/// they are asked for ("pulled"). A server may give some each way, as
+/// rust-analyzer gives its own on request and those of `cargo check` as it
+/// finds them, so each way's are kept apart, rather than in place of the
+/// other's.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(super) enum Given {
+    Published,
+    Pulled,
+}
+
+impl Given {
+    const ALL: [Self; 2] = [Self::Published, Self::Pulled];
+}
+
+/// The diagnostics given one way.
+struct Found {
+    /// The edits since the last version of the text these are for, with the
+    /// version each made, to carry later ones forward.
+    edits: RefCell<VecDeque<(i32, Shift)>>,
+    /// Each as the server said, with a tag marking where, which follows
+    /// edits.
+    diagnostics: RefCell<Vec<(gtk::TextTag, Diagnostic)>>,
+    /// Their underlines, one for each of [`SEVERITIES`], ranked as they are.
+    underlines: [gtk::TextTag; 4],
+}
+
 pub struct Document {
     client: Rc<Client>,
-    /// Whether the client is a linter's, which only finds what is wrong,
-    /// fixes it and formats, leaving highlighting, completion and the rest
-    /// to the language's server.
-    lints: bool,
     editor: glib::WeakRef<Editor>,
     uri: Uri,
     language: &'static str,
@@ -69,6 +93,7 @@ pub struct Document {
     view: sourceview::View,
     completion: completion::Provider,
     highlighter: Highlighter,
+    puller: Puller,
     handlers: Vec<glib::SignalHandlerId>,
     /// Restyles the document as the style turns light or dark.
     restyler: Option<glib::SignalHandlerId>,
@@ -80,16 +105,8 @@ pub struct Document {
     holds: Cell<u32>,
     /// Whether the text has changed since such a server last had it.
     unsent: Cell<bool>,
-    /// The edits since the last version the server published diagnostics
-    /// for, with the version each made, to carry its later diagnostics
-    /// forward.
-    edits: RefCell<VecDeque<(i32, Shift)>>,
-    /// What the server finds wrong, each as it said, with a tag marking
-    /// where, which follows edits.
-    diagnostics: RefCell<Vec<(gtk::TextTag, Diagnostic)>>,
-    /// The underlines of what the server finds wrong, one for each of
-    /// [`SEVERITIES`], ranked as they are.
-    underlines: [gtk::TextTag; 4],
+    /// What the server finds wrong, as it publishes it, and as it is pulled.
+    found: [Found; 2],
     /// The server's capabilities for the document, as they were when last
     /// looked at, with the client's count of their changes then.
     capabilities: RefCell<Option<(u64, Rc<ServerCapabilities>)>>,
@@ -104,29 +121,15 @@ pub struct Description {
 }
 
 impl Document {
-    /// Connects `editor`, whose file is in the LSP language `language`, to
-    /// `client`, its language's server.
-    pub(super) fn new(client: &Rc<Client>, editor: &Editor, language: &'static str) -> Rc<Self> {
-        Self::make(client, editor, language, false)
-    }
-
-    /// Connects `editor`, whose file is in the LSP language `language`, to
-    /// `client`, a linter.
-    pub(super) fn linting(
-        client: &Rc<Client>,
-        editor: &Editor,
-        language: &'static str,
-    ) -> Rc<Self> {
-        Self::make(client, editor, language, true)
-    }
-
     /// The document in its place, for `editor`, connected to `client`, as
     /// its server restarts.
     pub(super) fn reopen(&self, client: &Rc<Client>, editor: &Editor) -> Rc<Self> {
-        Self::make(client, editor, self.language, self.lints)
+        Self::new(client, editor, self.language)
     }
 
-    fn make(client: &Rc<Client>, editor: &Editor, language: &'static str, lints: bool) -> Rc<Self> {
+    /// Connects `editor`, whose file is in the LSP language `language`, to
+    /// `client`, one of its language's servers.
+    pub(super) fn new(client: &Rc<Client>, editor: &Editor, language: &'static str) -> Rc<Self> {
         let buffer = editor.buffer();
         let view = editor.view();
         let document = Rc::new_cyclic(|this: &Weak<Self>| {
@@ -179,7 +182,6 @@ impl Document {
             });
             Self {
                 client: Rc::clone(client),
-                lints,
                 editor: editor.downgrade(),
                 uri: uri(&editor.file()),
                 language,
@@ -187,21 +189,23 @@ impl Document {
                 view: view.clone(),
                 completion: completion::Provider::new(this.clone()),
                 highlighter: Highlighter::new(this.clone()),
+                puller: Puller::new(this.clone()),
                 handlers,
                 restyler: Some(restyler),
                 opened: Cell::new(false),
                 version: Cell::new(0),
                 holds: Cell::new(0),
                 unsent: Cell::new(false),
-                edits: RefCell::default(),
-                diagnostics: RefCell::default(),
-                underlines: underline_tags(&buffer.tag_table()),
+                found: Given::ALL.map(|_| Found {
+                    edits: RefCell::default(),
+                    diagnostics: RefCell::default(),
+                    underlines: underline_tags(&buffer.tag_table()),
+                }),
                 capabilities: RefCell::default(),
             }
         });
-        if !lints {
-            view.completion().add_provider(&document.completion);
-        }
+        // Which completes the text, of the file's servers, is up to them.
+        view.completion().add_provider(&document.completion);
         client.add(&document.uri, &document);
         document
     }
@@ -245,13 +249,30 @@ impl Document {
         &self.highlighter
     }
 
-    pub(super) fn language(&self) -> &'static str {
-        self.language
+    pub(super) fn puller(&self) -> &Puller {
+        &self.puller
     }
 
-    /// Whether the server it is with is a linter.
-    pub fn lints(&self) -> bool {
-        self.lints
+    fn found(&self, given: Given) -> &Found {
+        &self.found[given as usize]
+    }
+
+    /// Each diagnostic, however given, with the tag marking where it is.
+    fn each_diagnostic<T>(
+        &self,
+        mut f: impl FnMut(&gtk::TextTag, &Diagnostic) -> Option<T>,
+    ) -> Vec<T> {
+        (self.found.iter())
+            .flat_map(|found| {
+                (found.diagnostics.borrow().iter())
+                    .filter_map(|(tag, diagnostic)| f(tag, diagnostic))
+                    .collect::<Vec<T>>()
+            })
+            .collect()
+    }
+
+    pub(super) fn language(&self) -> &'static str {
+        self.language
     }
 
     /// Whether the server is yet to say what it does: starting, or starting
@@ -260,10 +281,29 @@ impl Document {
         !self.client.is_stopped() && !self.takes(|_| true)
     }
 
-    /// Whether it highlights the text as the server picks it out, as a
-    /// linter's does not.
+    /// Whether, of the file's servers, its is the one asked for what `does`
+    /// says, as the first that does it.
+    fn serves(&self, does: fn(&Self) -> bool) -> bool {
+        (self.editor())
+            .and_then(|editor| editor.serving(does))
+            .is_some_and(|document| std::ptr::eq(Rc::as_ptr(&document), self))
+    }
+
+    /// Whether the server gives the text's tokens, to be highlighted by.
+    fn gives_tokens(&self) -> bool {
+        self.takes(|capabilities| semantic::options(capabilities).is_some())
+    }
+
+    /// Whether it highlights the text as the server picks it out: as the
+    /// first of the file's servers to give tokens.
     fn highlights(&self) -> bool {
-        !self.lints
+        self.serves(Self::gives_tokens)
+    }
+
+    /// Whether its completion provider completes the text: as the first of
+    /// the file's servers to complete.
+    pub(super) fn completes(&self) -> bool {
+        self.serves(Self::offers_completion)
     }
 
     pub fn encoding(&self) -> Encoding {
@@ -287,7 +327,9 @@ impl Document {
     pub(super) fn open(&self) {
         self.opened.set(true);
         self.version.set(0);
-        self.edits.borrow_mut().clear();
+        for found in &self.found {
+            found.edits.borrow_mut().clear();
+        }
         self.client
             .notify::<DidOpenTextDocument>(DidOpenTextDocumentParams {
                 text_document: TextDocumentItem::new(
@@ -297,22 +339,76 @@ impl Document {
                     self.text(),
                 ),
             });
-        if self.highlights() {
-            self.highlighter.refresh(self);
-        }
+        self.rehighlight_all();
+        self.pull();
     }
 
     /// Forgets the server's copy, which it lost by stopping.
     pub(super) fn closed(&self) {
         self.opened.set(false);
+        self.puller.clear();
         self.clear_diagnostics();
-        self.highlighter.clear(&self.buffer);
+        self.rehighlight_all();
     }
 
-    /// Highlights the text anew, as the server asks, once it has the text.
+    /// Whether the server gives diagnostics on request.
+    fn pulls(&self) -> bool {
+        self.takes(|capabilities| pull::options(capabilities).is_some())
+    }
+
+    /// Asks the server for its diagnostics now, if it gives them on request,
+    /// or else forgets any it gave so, as it may no longer.
+    pub(super) fn pull(&self) {
+        if self.pulls() {
+            self.puller.pull(self);
+        } else {
+            self.puller.clear();
+            self.client
+                .diagnosed(&self.uri, None, Vec::new(), Given::Pulled);
+        }
+    }
+
+    /// Asks the server for its diagnostics once typing pauses, if it gives
+    /// them on request, and for those of its other documents, if they may
+    /// depend on this one.
+    fn schedule_pull(&self) {
+        let Some(inter_file) = (self.capabilities())
+            .filter(|_| self.opened.get())
+            .and_then(|capabilities| Some(pull::options(&capabilities)?.inter_file_dependencies))
+        else {
+            return;
+        };
+        self.puller.schedule();
+        if inter_file {
+            for document in self.client.documents() {
+                if !std::ptr::eq(Rc::as_ptr(&document), self) && document.pulls() {
+                    document.puller.schedule();
+                }
+            }
+        }
+    }
+
+    /// Highlights the text anew, as the server asks, once it has the text,
+    /// if it is the one of the file's documents to, or else stops.
     pub(super) fn rehighlight(&self) {
         if self.opened.get() && self.highlights() {
             self.highlighter.refresh(self);
+        } else {
+            self.highlighter.clear(&self.buffer);
+        }
+    }
+
+    /// Has each of the file's documents highlight the text anew, or stop, as
+    /// which of their servers highlights may have changed with this one's
+    /// starting or stopping.
+    fn rehighlight_all(&self) {
+        match self.editor() {
+            Some(editor) => {
+                for document in editor.documents() {
+                    document.rehighlight();
+                }
+            }
+            None => self.rehighlight(),
         }
     }
 
@@ -370,11 +466,13 @@ impl Document {
                 range_length: None,
                 text: text.to_owned(),
             });
-            let mut edits = self.edits.borrow_mut();
-            if edits.len() == MAX_EDITS {
-                edits.pop_front();
+            for found in &self.found {
+                let mut edits = found.edits.borrow_mut();
+                if edits.len() == MAX_EDITS {
+                    edits.pop_front();
+                }
+                edits.push_back((version, shift));
             }
-            edits.push_back((version, shift));
         }
     }
 
@@ -387,7 +485,9 @@ impl Document {
                 return;
             }
             // Whole texts do not say how positions moved.
-            self.edits.borrow_mut().clear();
+            for found in &self.found {
+                found.edits.borrow_mut().clear();
+            }
             self.change(TextDocumentContentChangeEvent {
                 range: None,
                 range_length: None,
@@ -423,6 +523,7 @@ impl Document {
         if self.highlights() {
             self.highlighter.schedule();
         }
+        self.schedule_pull();
         version
     }
 
@@ -431,14 +532,20 @@ impl Document {
         self.buffer.text(&start, &end, true).into()
     }
 
-    /// Underlines `diagnostics`, replacing the previous ones. Those for an
-    /// earlier version of the text are carried forward through the edits
-    /// since, as a server that finds nothing new after them publishes nothing
-    /// new.
-    pub(super) fn set_diagnostics(&self, version: Option<i32>, mut diagnostics: Vec<Diagnostic>) {
+    /// Underlines `diagnostics`, `given` one way, in place of those given so
+    /// before, and says whether they show. Those for an earlier version of
+    /// the text are carried forward through the edits since, as a server
+    /// that finds nothing new after them publishes nothing new.
+    pub(super) fn set_diagnostics(
+        &self,
+        given: Given,
+        version: Option<i32>,
+        mut diagnostics: Vec<Diagnostic>,
+    ) -> bool {
         if !self.opened.get() {
-            return;
+            return false;
         }
+        let found = self.found(given);
         if diagnostics.len() > MAX_UNDERLINED {
             diagnostics.sort_by_key(|diagnostic| (severity(diagnostic), diagnostic.range.start));
             diagnostics.truncate(MAX_UNDERLINED);
@@ -446,7 +553,7 @@ impl Document {
         let current = self.version.get();
         let version = version.unwrap_or(current);
         let shifts: Vec<Shift> = {
-            let mut edits = self.edits.borrow_mut();
+            let mut edits = found.edits.borrow_mut();
             // Edits up to `version` are reflected in these diagnostics, and
             // so in any later ones.
             while edits.front().is_some_and(|&(edited, _)| edited <= version) {
@@ -458,14 +565,14 @@ impl Document {
                     .front()
                     .is_none_or(|&(edited, _)| edited != version + 1)
             {
-                return;
+                return false;
             }
             edits.iter().map(|&(_, shift)| shift).collect()
         };
-        self.clear_diagnostics();
+        self.clear(found);
         let mut cursor = Cursor::new(self.buffer.upcast_ref(), self.client.encoding());
         let table = self.buffer.tag_table();
-        let mut shown = self.diagnostics.borrow_mut();
+        let mut shown = found.diagnostics.borrow_mut();
         for diagnostic in diagnostics {
             let range = shifts.iter().fold(diagnostic.range, |range, shift| {
                 Range::new(shift.apply(range.start), shift.apply(range.end))
@@ -483,12 +590,13 @@ impl Document {
             let tag = gtk::TextTag::new(None);
             table.add(&tag);
             self.buffer.apply_tag(&tag, &start, &end);
-            let underline = &self.underlines[rank(severity(&diagnostic))];
+            let underline = &found.underlines[rank(severity(&diagnostic))];
             self.buffer.apply_tag(underline, &start, &end);
             shown.push((tag, diagnostic));
         }
         drop(shown);
         self.rank_underlines();
+        true
     }
 
     /// Ranks the underlines of the file's server and linters by how bad what
@@ -496,15 +604,15 @@ impl Document {
     /// overlap, the worst shows, whichever found it.
     fn rank_underlines(&self) {
         let documents = (self.editor()).map_or_else(Vec::new, |editor| editor.documents());
-        let mut underlines: Vec<&[gtk::TextTag; 4]> = documents
-            .iter()
-            .map(|document| &document.underlines)
+        let mut underlines: Vec<&[gtk::TextTag; 4]> = (documents.iter())
+            .flat_map(|document| &document.found)
+            .map(|found| &found.underlines)
             .collect();
         if !documents
             .iter()
             .any(|document| std::ptr::eq(Rc::as_ptr(document), self))
         {
-            underlines.push(&self.underlines);
+            underlines.extend(self.found.iter().map(|found| &found.underlines));
         }
         let top = self.buffer.tag_table().size() - 1;
         for rank in 0..SEVERITIES.len() {
@@ -518,18 +626,27 @@ impl Document {
     /// style has turned light or dark.
     fn restyle(&self) {
         self.highlighter.restyle(self);
-        color_underlines(&self.underlines);
+        for found in &self.found {
+            color_underlines(&found.underlines);
+        }
     }
 
     fn clear_diagnostics(&self) {
+        for found in &self.found {
+            self.clear(found);
+        }
+    }
+
+    /// Removes the underlines of what was `found` one way.
+    fn clear(&self, found: &Found) {
         let table = self.buffer.tag_table();
         // The latest first, each then the table's last, which it removes
         // without renumbering the others.
-        for (tag, ..) in self.diagnostics.take().into_iter().rev() {
+        for (tag, ..) in found.diagnostics.take().into_iter().rev() {
             table.remove(&tag);
         }
         let (start, end) = self.buffer.bounds();
-        for underline in &self.underlines {
+        for underline in &found.underlines {
             self.buffer.remove_tag(underline, &start, &end);
         }
     }
@@ -549,7 +666,8 @@ impl Document {
 
     /// The priority of the lowest of the underlines.
     fn lowest_underline(&self) -> i32 {
-        (self.underlines.iter())
+        (self.found.iter())
+            .flat_map(|found| &found.underlines)
             .map(gtk::prelude::TextTagExt::priority)
             .min()
             .unwrap_or_default()
@@ -557,24 +675,17 @@ impl Document {
 
     /// How bad each of the diagnostics at `iter` is, and its message.
     pub fn diagnostics_at(&self, iter: &gtk::TextIter) -> Vec<(DiagnosticSeverity, String)> {
-        self.diagnostics
-            .borrow()
-            .iter()
-            .filter(|(tag, ..)| iter.has_tag(tag))
-            .map(|(_, diagnostic)| (severity(diagnostic), diagnostic.message.clone()))
-            .collect()
+        self.each_diagnostic(|tag, diagnostic| {
+            iter.has_tag(tag)
+                .then(|| (severity(diagnostic), diagnostic.message.clone()))
+        })
     }
 
     /// The server's description of what is at `iter`, if it has one, with
     /// code highlighted as the file is. Code blocks that name no language
     /// are taken to be in the file's.
     pub fn hover(&self, iter: &gtk::TextIter) -> impl Future<Output = Option<Description>> + use<> {
-        let request = self.position_request(iter, |capabilities| {
-            !matches!(
-                capabilities.hover_provider,
-                None | Some(HoverProviderCapability::Simple(false))
-            )
-        });
+        let request = self.position_request(iter, hovers);
         let code = self.highlighting();
         async move {
             let (client, params) = request?;
@@ -601,6 +712,12 @@ impl Document {
                 range: hover.range,
             })
         }
+    }
+
+    /// Whether the server describes what is in the file, with
+    /// [`hover`](Self::hover).
+    pub fn describes(&self) -> bool {
+        self.takes(hovers)
     }
 
     /// Whether the server offers code actions, such as fixes, to be asked
@@ -630,10 +747,9 @@ impl Document {
             )
         });
         // With what it found wrong there, which its fixes are for.
-        let found: Vec<Diagnostic> = (self.diagnostics.borrow().iter())
-            .filter(|(tag, _)| touches(tag, start, end))
-            .map(|(_, diagnostic)| diagnostic.clone())
-            .collect();
+        let found = self.each_diagnostic(|tag, diagnostic| {
+            touches(tag, start, end).then(|| diagnostic.clone())
+        });
         let encoding = self.client.encoding();
         let range = Range::new(encoding.position(start), encoding.position(end));
         let (client, document) = (Rc::clone(&self.client), self.identifier());
@@ -711,9 +827,7 @@ impl Document {
         &self,
         iter: &gtk::TextIter,
     ) -> impl Future<Output = Option<(Range, String)>> + use<> {
-        let request = self.position_request(iter, |capabilities| {
-            on(capabilities.rename_provider.as_ref())
-        });
+        let request = self.position_request(iter, renames);
         let prepares = self.capabilities().is_some_and(|capabilities| {
             matches!(
                 &capabilities.rename_provider,
@@ -768,9 +882,7 @@ impl Document {
         &self,
         iter: &gtk::TextIter,
     ) -> impl Future<Output = Option<Vec<Location>>> + use<> {
-        let request = self.position_request(iter, |capabilities| {
-            on(capabilities.references_provider.as_ref())
-        });
+        let request = self.position_request(iter, refers);
         async move {
             let (client, params) = request?;
             client
@@ -795,9 +907,7 @@ impl Document {
         iter: &gtk::TextIter,
         name: &str,
     ) -> impl Future<Output = Result<Option<WorkspaceEdit>, Option<&'static str>>> + use<> {
-        let request = self.position_request(iter, |capabilities| {
-            on(capabilities.rename_provider.as_ref())
-        });
+        let request = self.position_request(iter, renames);
         let name = name.to_owned();
         async move {
             let (client, params) = request.ok_or(Some("the language server cannot rename"))?;
@@ -829,9 +939,7 @@ impl Document {
         iter: &gtk::TextIter,
         retrigger: bool,
     ) -> impl Future<Output = Option<SignatureHelp>> + use<> {
-        let request = self.position_request(iter, |capabilities| {
-            capabilities.signature_help_provider.is_some()
-        });
+        let request = self.position_request(iter, helps_sign);
         async move {
             let (client, params) = request?;
             let context = SignatureHelpContext {
@@ -865,9 +973,7 @@ impl Document {
         iter: &gtk::TextIter,
         context: CompletionContext,
     ) -> impl Future<Output = Option<CompletionResponse>> + use<> {
-        let request = self.position_request(iter, |capabilities| {
-            capabilities.completion_provider.is_some()
-        });
+        let request = self.position_request(iter, completes);
         async move {
             let (client, position) = request?;
             client
@@ -905,16 +1011,36 @@ impl Document {
     /// Whether the server says what symbol is somewhere and where it is
     /// referred to, for the find page to pick it and list its references.
     pub fn finds_symbols(&self) -> bool {
-        self.takes(|capabilities| {
-            on(capabilities.rename_provider.as_ref())
-                && on(capabilities.references_provider.as_ref())
-        })
+        self.takes(|capabilities| renames(capabilities) && refers(capabilities))
     }
 
     /// Whether the server finds where things are defined, with
     /// [`definition`](Self::definition).
     pub fn finds_definitions(&self) -> bool {
-        self.takes(|capabilities| on(capabilities.definition_provider.as_ref()))
+        self.takes(defines)
+    }
+
+    /// Whether the server finds where things are used, with
+    /// [`references`](Self::references).
+    pub fn finds_references(&self) -> bool {
+        self.takes(refers)
+    }
+
+    /// Whether the server renames things, with [`rename`](Self::rename).
+    pub fn renames(&self) -> bool {
+        self.takes(renames)
+    }
+
+    /// Whether the server gives the signatures of what is called, with
+    /// [`signature_help`](Self::signature_help).
+    pub fn helps_sign(&self) -> bool {
+        self.takes(helps_sign)
+    }
+
+    /// Whether the server completes the text, with
+    /// [`complete`](Self::complete).
+    pub(super) fn offers_completion(&self) -> bool {
+        self.takes(completes)
     }
 
     /// The file and position where what is at `iter` is defined.
@@ -935,9 +1061,7 @@ impl Document {
     /// Every place where what is at `iter` is defined, by its name's range
     /// where the server says, as it says, or none if it cannot say.
     pub fn definitions(&self, iter: &gtk::TextIter) -> impl Future<Output = Vec<Location>> + use<> {
-        let request = self.position_request(iter, |capabilities| {
-            on(capabilities.definition_provider.as_ref())
-        });
+        let request = self.position_request(iter, defines);
         async move {
             let Some((client, params)) = request else {
                 return Vec::new();
@@ -1002,12 +1126,10 @@ impl Drop for Document {
         if let Some(restyler) = self.restyler.take() {
             adw::StyleManager::default().disconnect(restyler);
         }
-        if !self.lints {
-            self.view.completion().remove_provider(&self.completion);
-        }
+        self.view.completion().remove_provider(&self.completion);
         self.clear_diagnostics();
         let table = self.buffer.tag_table();
-        for underline in &self.underlines {
+        for underline in self.found.iter().flat_map(|found| &found.underlines) {
             table.remove(underline);
         }
         self.highlighter.clear(&self.buffer);
@@ -1017,6 +1139,9 @@ impl Drop for Document {
                     text_document: self.identifier(),
                 });
         }
+        // What it pulled is for it alone to clear, unlike what the server
+        // publishes, which it clears itself, as it no longer has the file.
+        (self.client).diagnosed(&self.uri, None, Vec::new(), Given::Pulled);
         self.client.remove(&self.uri, self);
     }
 }
@@ -1050,6 +1175,39 @@ fn rank(severity: DiagnosticSeverity) -> usize {
     (SEVERITIES.iter())
         .position(|&known| known == severity)
         .unwrap_or(0)
+}
+
+/// Whether a server describes what is in files.
+fn hovers(capabilities: &ServerCapabilities) -> bool {
+    !matches!(
+        capabilities.hover_provider,
+        None | Some(HoverProviderCapability::Simple(false))
+    )
+}
+
+/// Whether a server finds where things are used.
+fn refers(capabilities: &ServerCapabilities) -> bool {
+    on(capabilities.references_provider.as_ref())
+}
+
+/// Whether a server renames things.
+fn renames(capabilities: &ServerCapabilities) -> bool {
+    on(capabilities.rename_provider.as_ref())
+}
+
+/// Whether a server finds where things are defined.
+fn defines(capabilities: &ServerCapabilities) -> bool {
+    on(capabilities.definition_provider.as_ref())
+}
+
+/// Whether a server gives the signatures of what is called.
+fn helps_sign(capabilities: &ServerCapabilities) -> bool {
+    capabilities.signature_help_provider.is_some()
+}
+
+/// Whether a server completes text.
+fn completes(capabilities: &ServerCapabilities) -> bool {
+    capabilities.completion_provider.is_some()
 }
 
 /// Whether a server takes requests that `provider`, its capability, is for.

@@ -13,6 +13,7 @@ use lsp_types::{Documentation, ParameterLabel, SignatureHelp};
 
 use crate::config;
 use crate::editor::Editor;
+use crate::lsp::Document;
 use crate::ui::Latest;
 
 struct State {
@@ -84,7 +85,9 @@ pub fn attach(editor: &Editor) {
         move |_| {
             let typed = state.typed.take();
             let showing = state.popover.is_visible();
-            let Some(document) = state.editor.upgrade().and_then(|editor| editor.document()) else {
+            let editor = state.editor.upgrade();
+            let Some(document) = editor.and_then(|editor| editor.serving(Document::helps_sign))
+            else {
                 return;
             };
             if typed.is_some_and(|c| document.is_signature_trigger(c, showing)) || showing {
@@ -145,7 +148,7 @@ fn ask_now(state: &Rc<State>, retrigger: bool) {
     let Some(editor) = state.editor.upgrade() else {
         return;
     };
-    let Some(document) = editor.document() else {
+    let Some(document) = editor.serving(Document::helps_sign) else {
         return;
     };
     let help = document.signature_help(&editor.cursor(), retrigger);

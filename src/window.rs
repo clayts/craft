@@ -19,7 +19,7 @@ use lsp_types::{Diagnostic, WorkspaceEdit};
 
 use crate::diff::{self, Diff};
 use crate::editor::Editor;
-use crate::lsp::{self, Encoding, Origin};
+use crate::lsp::{self, Document, Encoding, Origin};
 use crate::sidebar::file_tree;
 use crate::sidebar::notices::Notices;
 use crate::sidebar::{self, Sidebar};
@@ -787,7 +787,7 @@ impl Window {
         let Some(editor) = self.current_editor().filter(Editor::finds_definitions) else {
             return;
         };
-        let document = editor.document();
+        let document = editor.serving(Document::finds_definitions);
         let request = (document.as_ref()).map(|document| document.definition(&editor.cursor()));
         let encoding = document.map_or(Encoding::Utf16, |document| document.encoding());
         let win = self.downgrade();

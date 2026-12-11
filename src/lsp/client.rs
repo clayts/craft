@@ -26,7 +26,8 @@ use lsp_types::{
     ClientCapabilities, ClientInfo, CodeActionCapabilityResolveSupport,
     CodeActionClientCapabilities, CodeActionKind, CodeActionKindLiteralSupport,
     CodeActionLiteralSupport, CompletionClientCapabilities, CompletionItemCapability,
-    CompletionItemCapabilityResolveSupport, ConfigurationParams,
+    CompletionItemCapabilityResolveSupport, ConfigurationParams, Diagnostic,
+    DiagnosticClientCapabilities, DiagnosticWorkspaceClientCapabilities,
     DynamicRegistrationClientCapabilities, GeneralClientCapabilities, GotoCapability,
     HoverClientCapabilities, InitializeParams, MarkupKind, MessageType, NumberOrString,
     ParameterInformationSettings, PositionEncodingKind, ProgressParams, ProgressParamsValue,
@@ -44,7 +45,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 
 use super::actions::Origin;
-use super::document::Document;
+use super::document::{Document, Given};
 use super::environment::Environment;
 use super::status::{Busy, Status};
 use super::{Encoding, Server, SharedEnvironment};
@@ -112,9 +113,9 @@ pub(super) struct Client {
     documents: RefCell<HashMap<String, Weak<Document>>>,
     /// The server's work in progress, by its token, showing in the status.
     works: RefCell<HashMap<NumberOrString, Busy>>,
-    /// The files the server finds something wrong in, by URI, to be cleared
-    /// should it stop.
-    diagnosed: RefCell<HashSet<String>>,
+    /// The files the server finds something wrong in, by URI, with how it
+    /// gave what it found, to be cleared should it stop.
+    diagnosed: RefCell<HashSet<(String, Given)>>,
     /// Counts connections, telling a server from the one it restarts as.
     connections: Cell<u64>,
     /// The last request's ID, never reused, so that a request of a connection
@@ -183,6 +184,25 @@ impl fmt::Display for Error {
 pub(super) struct ResponseError {
     code: i64,
     message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    data: Option<serde_json::Value>,
+}
+
+impl ResponseError {
+    /// Whether the server would have the request made again, as it could
+    /// not answer it for now: the text changed as it worked, or it cancelled
+    /// the request, unless it says not to ask again.
+    pub(super) fn asks_again(&self) -> bool {
+        const CONTENT_MODIFIED: i64 = -32801;
+        const SERVER_CANCELLED: i64 = -32802;
+        let retrigger = || {
+            (self.data.as_ref())
+                .and_then(|data| data.get("retriggerRequest"))
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(true)
+        };
+        self.code == CONTENT_MODIFIED || (self.code == SERVER_CANCELLED && retrigger())
+    }
 }
 
 /// A message from a server, parsed no further than its envelope.
@@ -252,7 +272,7 @@ impl Client {
         }
         let Some((program, command)) = environment.find(self.server.commands) else {
             // A linter is the project's to have, or not.
-            if !self.server.lints {
+            if self.server.is_missed() {
                 self.status.error(self.name(), &self.server.not_found());
             }
             self.state.replace(State::Stopped);
@@ -354,6 +374,13 @@ impl Client {
         }
     }
 
+    /// The open document at `uri`, if any.
+    pub(super) fn document(&self, uri: &Uri) -> Option<Rc<Document>> {
+        // Servers may escape URIs differently; GIO's form is the key.
+        let uri = gio::File::for_uri(uri.as_str()).uri();
+        (self.documents.borrow().get(uri.as_str())).and_then(Weak::upgrade)
+    }
+
     /// Stops tracking `document`, at `uri`, unless another has taken its
     /// place there.
     pub(super) fn remove(&self, uri: &Uri, document: &Document) {
@@ -363,9 +390,14 @@ impl Client {
         }
     }
 
-    /// Starts the server process and initializes it, or reports why not.
+    /// Starts the server process and initializes it, or the next of its
+    /// command lines found if it cannot, or reports why not.
     fn connect(self: &Rc<Self>) {
         if let Err(err) = self.spawn() {
+            if self.try_next() {
+                self.connect();
+                return;
+            }
             let failed = format!("Could not start: {err}");
             self.status.error(self.name(), &failed);
             self.state.replace(State::Stopped);
@@ -459,6 +491,12 @@ impl Client {
                 }
             }
             Ok(_) | Err(Error::Disconnected) => {}
+            // Ended, it is handled as having exited as it started.
+            Err(_) if self.next_command().is_some() => {
+                if let Some(connection) = self.connection.borrow_mut().as_mut() {
+                    let _ = connection.child.kill();
+                }
+            }
             Err(err) => {
                 let failed = format!("Failed to start: {err}");
                 self.status.error(self.name(), &failed);
@@ -466,6 +504,31 @@ impl Client {
             }
         }
         drop(starting);
+    }
+
+    /// Moves on from the command line the server was launched with, as it
+    /// failed to start, to the next of the server's found, if there is one,
+    /// as a program can be other than the server: an older version, or one
+    /// without what serves the language.
+    fn try_next(&self) -> bool {
+        let Some((program, command)) = self.next_command() else {
+            return false;
+        };
+        if let Some(launch) = self.launch.borrow_mut().as_mut() {
+            launch.program = program;
+            launch.command = command;
+        }
+        true
+    }
+
+    /// The next of the server's command lines found after the one it was
+    /// launched with, with its program's path.
+    fn next_command(&self) -> Option<(PathBuf, &'static [&'static str])> {
+        let launch = self.launch.borrow();
+        let launch = launch.as_ref()?;
+        let commands = self.server.commands;
+        let at = (commands.iter()).position(|&command| std::ptr::eq(command, launch.command))?;
+        launch.environment.find(&commands[at + 1..])
     }
 
     #[expect(deprecated, reason = "some servers read `root_uri` alone")]
@@ -499,6 +562,9 @@ impl Client {
                         ..Default::default()
                     }),
                     semantic_tokens: Some(SemanticTokensWorkspaceClientCapabilities {
+                        refresh_support: Some(true),
+                    }),
+                    diagnostic: Some(DiagnosticWorkspaceClientCapabilities {
                         refresh_support: Some(true),
                     }),
                     ..Default::default()
@@ -671,17 +737,32 @@ impl Client {
             }
             request::UnregisterCapability::METHOD => {
                 if let Some(params) = parse::<UnregistrationParams>(params) {
+                    let pulled = (params.unregisterations.iter())
+                        .any(|gone| gone.method == request::DocumentDiagnosticRequest::METHOD);
                     let ids: HashSet<String> = (params.unregisterations.into_iter())
                         .map(|gone| gone.id)
                         .collect();
                     self.unregister(|registration| ids.contains(&registration.id));
+                    // As the server may no longer give diagnostics on request.
+                    if pulled {
+                        for document in self.documents() {
+                            document.pull();
+                        }
+                    }
                 }
                 self.send(id, None, Body::Result(()));
+            }
+            // Such as once the server has loaded the project, or the files
+            // that its documents depend on have changed.
+            request::WorkspaceDiagnosticRefresh::METHOD => {
+                self.send(id, None, Body::Result(()));
+                for document in self.documents() {
+                    document.pull();
+                }
             }
             // Accepted, though nothing comes of them.
             request::WorkDoneProgressCreate::METHOD
             | request::ShowMessageRequest::METHOD
-            | request::WorkspaceDiagnosticRefresh::METHOD
             | request::InlayHintRefreshRequest::METHOD
             | request::InlineValueRefreshRequest::METHOD
             | request::CodeLensRefresh::METHOD => self.send(id, None, Body::Result(())),
@@ -691,6 +772,7 @@ impl Client {
                 Body::Error(ResponseError {
                     code: -32601,
                     message: format!("{method} is not supported"),
+                    data: None,
                 }),
             ),
         }
@@ -706,12 +788,17 @@ impl Client {
             .collect();
         self.unregister(|registration| ids.contains(registration.id.as_str()));
         let highlights = (registrations.iter()).any(Registration::highlights);
+        let pulls = (registrations.iter())
+            .any(|registration| registration.method == request::DocumentDiagnosticRequest::METHOD);
         self.registrations.borrow_mut().extend(registrations);
         self.changed();
-        // As the server may only now give tokens.
-        if highlights {
-            for document in self.documents() {
+        // As the server may only now give tokens, or diagnostics on request.
+        for document in self.documents() {
+            if highlights {
                 document.rehighlight();
+            }
+            if pulls {
+                document.pull();
             }
         }
     }
@@ -775,28 +862,53 @@ impl Client {
     }
 
     fn publish(&self, params: PublishDiagnosticsParams) {
+        self.diagnosed(
+            &params.uri,
+            params.version,
+            params.diagnostics,
+            Given::Published,
+        );
+    }
+
+    /// Shows `diagnostics`, which the server found in the file at `uri`, in
+    /// its version `version`, if it says, `given` one way, and says whether
+    /// they show on the file's document, if open.
+    pub(super) fn diagnosed(
+        &self,
+        uri: &Uri,
+        version: Option<i32>,
+        diagnostics: Vec<Diagnostic>,
+        given: Given,
+    ) -> bool {
         // Shutting down, its diagnostics already cleared.
         if self.is_stopped() {
-            return;
+            return false;
         }
         // Servers may escape URIs differently; GIO's form is the key.
-        let file = gio::File::for_uri(params.uri.as_str());
-        let uri = file.uri();
+        let file = gio::File::for_uri(uri.as_str());
+        let key = (file.uri().to_string(), given);
         let mut diagnosed = self.diagnosed.borrow_mut();
-        if params.diagnostics.is_empty() {
-            diagnosed.remove(uri.as_str());
+        let told = if diagnostics.is_empty() {
+            diagnosed.remove(&key)
         } else {
-            diagnosed.insert(uri.to_string());
-        }
+            diagnosed.insert(key);
+            true
+        };
         drop(diagnosed);
-        (self.status).diagnosed(self.name(), &file, &params.diagnostics, self.encoding());
-        let document = self
-            .documents
-            .borrow()
-            .get(uri.as_str())
-            .and_then(Weak::upgrade);
-        if let Some(document) = document {
-            document.set_diagnostics(params.version, params.diagnostics);
+        if told {
+            let encoding = self.encoding();
+            (self.status).diagnosed(&self.source(given), &file, &diagnostics, encoding);
+        }
+        (self.document(uri))
+            .is_some_and(|document| document.set_diagnostics(given, version, diagnostics))
+    }
+
+    /// What the status knows diagnostics given one way by: the server's name,
+    /// told apart for each way.
+    fn source(&self, given: Given) -> String {
+        match given {
+            Given::Published => self.name().to_owned(),
+            Given::Pulled => format!("{} (pulled)", self.name()),
         }
     }
 
@@ -809,14 +921,19 @@ impl Client {
         self.status.edit(edit, Origin::new(self))
     }
 
-    /// Handles the server's exit, restarting it if it had been running long
-    /// enough to have probably crashed on something passing.
+    /// Handles the server's exit: if it exited as it started, starting the
+    /// next of its command lines found, if any, or else restarting it if it
+    /// had been running long enough to have probably crashed on something
+    /// passing.
     fn disconnected(self: &Rc<Self>) {
+        let starting = matches!(*self.state.borrow(), State::Starting);
         let started = self.disconnect();
         if self.is_stopped() {
             return;
         }
-        if started.is_some_and(|started| started.elapsed() >= MIN_UPTIME_FOR_RESTART) {
+        let restarts = (starting && self.try_next())
+            || started.is_some_and(|started| started.elapsed() >= MIN_UPTIME_FOR_RESTART);
+        if restarts {
             self.connect();
         } else {
             self.status.error(self.name(), "Stopped unexpectedly");
@@ -852,8 +969,9 @@ impl Client {
     /// Clears what the server found wrong from the status.
     fn clear_diagnosed(&self) {
         let encoding = self.encoding();
-        for uri in self.diagnosed.take() {
-            (self.status).diagnosed(self.name(), &gio::File::for_uri(&uri), &[], encoding);
+        for (uri, given) in self.diagnosed.take() {
+            let file = gio::File::for_uri(&uri);
+            (self.status).diagnosed(&self.source(given), &file, &[], encoding);
         }
     }
 
@@ -968,6 +1086,9 @@ impl Registration {
             request::GotoDefinition::METHOD => set(&mut capabilities.definition_provider, options),
             request::References::METHOD => set(&mut capabilities.references_provider, options),
             request::Rename::METHOD => set(&mut capabilities.rename_provider, options),
+            request::DocumentDiagnosticRequest::METHOD => {
+                set(&mut capabilities.diagnostic_provider, options);
+            }
             _ if self.highlights() => set(&mut capabilities.semantic_tokens_provider, options),
             _ => {}
         }
@@ -1169,6 +1290,10 @@ fn text_document_capabilities() -> TextDocumentClientCapabilities {
         publish_diagnostics: Some(PublishDiagnosticsClientCapabilities {
             version_support: Some(true),
             ..Default::default()
+        }),
+        diagnostic: Some(DiagnosticClientCapabilities {
+            dynamic_registration: dynamic,
+            related_document_support: Some(true),
         }),
         completion: Some(CompletionClientCapabilities {
             dynamic_registration: dynamic,
@@ -1499,6 +1624,7 @@ mod tests {
             body: Body::Error(ResponseError {
                 code: -32601,
                 message: "no".into(),
+                data: None,
             }),
         };
         assert_eq!(

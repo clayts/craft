@@ -86,7 +86,7 @@ mod imp {
     impl CompletionProviderImpl for Provider {
         fn is_trigger(&self, _iter: &gtk::TextIter, c: char) -> bool {
             self.obj()
-                .document()
+                .completing()
                 .is_some_and(|document| document.is_completion_trigger(c))
         }
 
@@ -208,12 +208,17 @@ impl Provider {
         self.imp().document.get().and_then(Weak::upgrade)
     }
 
+    /// The document, if it is the one, of the file's, that completes it.
+    fn completing(&self) -> Option<Rc<Document>> {
+        self.document().filter(|document| document.completes())
+    }
+
     fn populate(
         &self,
         context: &sourceview::CompletionContext,
     ) -> Pin<Box<dyn Future<Output = Result<gio::ListModel, glib::Error>>>> {
         let request = self
-            .document()
+            .completing()
             .zip(context.bounds())
             .map(|(document, (_, cursor))| {
                 // The character just typed, if the server takes it to start
