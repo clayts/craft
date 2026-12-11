@@ -790,6 +790,41 @@ impl Window {
         let document = editor.serving(Document::finds_definitions);
         let request = (document.as_ref()).map(|document| document.definition(&editor.cursor()));
         let encoding = document.map_or(Encoding::Utf16, |document| document.encoding());
+        self.go_to(request, encoding, "No definition found");
+    }
+
+    /// Goes to where the type of what is at the cursor is defined.
+    fn go_to_type_definition(&self) {
+        let Some(editor) = self.current_editor() else {
+            return;
+        };
+        let Some(document) = editor.serving(Document::finds_type_definitions) else {
+            self.toast("No language server to find types with");
+            return;
+        };
+        let request = document.type_definitions(&editor.cursor());
+        let request = async move {
+            let location = request.await.into_iter().next()?;
+            Some((
+                gio::File::for_uri(location.uri.as_str()),
+                location.range.start,
+            ))
+        };
+        self.go_to(
+            Some(request),
+            document.encoding(),
+            "No type definition found",
+        );
+    }
+
+    /// Goes to the file and position that `request` finds, or says `none`
+    /// if it finds none.
+    fn go_to(
+        &self,
+        request: Option<impl Future<Output = Option<(gio::File, lsp_types::Position)>> + 'static>,
+        encoding: Encoding,
+        none: &'static str,
+    ) {
         let win = self.downgrade();
         glib::spawn_future_local(async move {
             match OptionFuture::from(request).await.flatten() {
@@ -800,7 +835,7 @@ impl Window {
                 }
                 None => {
                     if let Some(win) = win.upgrade() {
-                        win.toast("No definition found");
+                        win.toast(none);
                     }
                 }
             }
@@ -811,6 +846,13 @@ impl Window {
     fn format(&self) {
         if let Some(editor) = self.current_editor() {
             glib::spawn_future_local(async move { editor.format().await });
+        }
+    }
+
+    /// Has the selected tab's server format the text selected in it.
+    fn format_selection(&self) {
+        if let Some(editor) = self.current_editor() {
+            glib::spawn_future_local(async move { editor.format_selection().await });
         }
     }
 
@@ -953,7 +995,12 @@ impl Window {
             "win.save",
             "win.save-as",
             "win.go-to-definition",
+            "win.go-to-type-definition",
+            "win.find-implementations",
             "win.format",
+            "win.format-selection",
+            "win.grow-selection",
+            "win.shrink-selection",
             "win.go-to-line",
             "win.rename",
             "win.find-references",
@@ -1400,7 +1447,36 @@ const ACTIONS: &[Action] = &[
         Window::go_to_definition,
         Some("<Control>d"),
     ),
+    (
+        "win.go-to-type-definition",
+        Window::go_to_type_definition,
+        Some("<Control>t"),
+    ),
+    (
+        "win.find-implementations",
+        references::find_implementations,
+        Some("<Control>i"),
+    ),
+    (
+        "win.grow-selection",
+        |win| {
+            if let Some(editor) = win.current_editor() {
+                crate::editor::selection::grow(&editor);
+            }
+        },
+        Some("<Alt><Shift>Right"),
+    ),
+    (
+        "win.shrink-selection",
+        |win| {
+            if let Some(editor) = win.current_editor() {
+                crate::editor::selection::shrink(&editor);
+            }
+        },
+        Some("<Alt><Shift>Left"),
+    ),
     ("win.format", Window::format, None),
+    ("win.format-selection", Window::format_selection, None),
     ("win.quick-open", quick_open::show, Some("<Control>o")),
     (
         "win.go-to-line",

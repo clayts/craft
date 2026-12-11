@@ -12,21 +12,24 @@ use lsp_types::notification::{
     DidChangeTextDocument, DidCloseTextDocument, DidOpenTextDocument, DidSaveTextDocument,
 };
 use lsp_types::request::{
-    Completion, Formatting, GotoDefinition, HoverRequest, PrepareRenameRequest, References, Rename,
-    ResolveCompletionItem, SignatureHelpRequest,
+    Completion, DocumentHighlightRequest, Formatting, GotoDefinition, GotoImplementation,
+    GotoTypeDefinition, HoverRequest, PrepareRenameRequest, RangeFormatting, References, Rename,
+    Request, ResolveCompletionItem, SelectionRangeRequest, SignatureHelpRequest,
 };
 use lsp_types::{
     CodeActionProviderCapability, CompletionContext, CompletionItem, CompletionParams,
     CompletionResponse, Diagnostic, DiagnosticSeverity, DidChangeTextDocumentParams,
     DidCloseTextDocumentParams, DidOpenTextDocumentParams, DidSaveTextDocumentParams,
-    DocumentFormattingParams, FormattingOptions, GotoDefinitionParams, GotoDefinitionResponse,
-    HoverContents, HoverParams, HoverProviderCapability, Location, MarkedString, MarkupContent,
-    MarkupKind, OneOf, PartialResultParams, Position, PrepareRenameResponse, Range,
-    ReferenceContext, ReferenceParams, RenameParams, ServerCapabilities, SignatureHelp,
-    SignatureHelpContext, SignatureHelpParams, SignatureHelpTriggerKind,
-    TextDocumentContentChangeEvent, TextDocumentIdentifier, TextDocumentItem,
-    TextDocumentPositionParams, TextDocumentSyncCapability, TextDocumentSyncKind,
-    TextDocumentSyncOptions, TextDocumentSyncSaveOptions, TextEdit, Uri,
+    DocumentFormattingParams, DocumentHighlightParams, DocumentRangeFormattingParams,
+    FormattingOptions, GotoDefinitionParams, GotoDefinitionResponse, HoverContents, HoverParams,
+    HoverProviderCapability, ImplementationProviderCapability, Location, MarkedString,
+    MarkupContent, MarkupKind, OneOf, PartialResultParams, Position, PrepareRenameResponse, Range,
+    ReferenceContext, ReferenceParams, RenameParams, SelectionRange, SelectionRangeParams,
+    SelectionRangeProviderCapability, ServerCapabilities, SignatureHelp, SignatureHelpContext,
+    SignatureHelpParams, SignatureHelpTriggerKind, TextDocumentContentChangeEvent,
+    TextDocumentIdentifier, TextDocumentItem, TextDocumentPositionParams,
+    TextDocumentSyncCapability, TextDocumentSyncKind, TextDocumentSyncOptions,
+    TextDocumentSyncSaveOptions, TextEdit, TypeDefinitionProviderCapability, Uri,
     VersionedTextDocumentIdentifier, WorkDoneProgressParams, WorkspaceEdit,
 };
 use sourceview::prelude::*;
@@ -772,13 +775,7 @@ impl Document {
         let client = Rc::clone(&self.client);
         let params = DocumentFormattingParams {
             text_document: self.identifier(),
-            options: FormattingOptions {
-                tab_size,
-                insert_spaces: spaces,
-                trim_trailing_whitespace: Some(true),
-                insert_final_newline: Some(true),
-                ..Default::default()
-            },
+            options: formatting_options(tab_size, spaces, true),
             work_done_progress_params: WorkDoneProgressParams::default(),
         };
         async move {
@@ -786,6 +783,88 @@ impl Document {
                 return None;
             }
             client.request::<Formatting>(params).await.ok()?
+        }
+    }
+
+    /// The server's edits to format the text from `start` to `end`, as
+    /// [`format`](Self::format) does the file, or none, if it does not
+    /// format part of a file.
+    pub fn format_range(
+        &self,
+        start: &gtk::TextIter,
+        end: &gtk::TextIter,
+        tab_size: u32,
+        spaces: bool,
+    ) -> impl Future<Output = Option<Vec<TextEdit>>> + use<> {
+        let formats = self.formats_range();
+        let client = Rc::clone(&self.client);
+        let encoding = client.encoding();
+        let params = DocumentRangeFormattingParams {
+            text_document: self.identifier(),
+            range: Range::new(encoding.position(start), encoding.position(end)),
+            options: formatting_options(tab_size, spaces, false),
+            work_done_progress_params: WorkDoneProgressParams::default(),
+        };
+        async move {
+            if !formats {
+                return None;
+            }
+            client.request::<RangeFormatting>(params).await.ok()?
+        }
+    }
+
+    /// Where in the file what is at `iter` is used, as the server says, or
+    /// nowhere, if it cannot say. Its failing to is no failure, as it is
+    /// asked as the cursor moves, whatever is there.
+    pub fn uses(&self, iter: &gtk::TextIter) -> impl Future<Output = Vec<Range>> + use<> {
+        let request = self.position_request(iter, finds_uses);
+        async move {
+            let Some((client, params)) = request else {
+                return Vec::new();
+            };
+            let found = client
+                .ask::<DocumentHighlightRequest>(DocumentHighlightParams {
+                    text_document_position_params: params,
+                    work_done_progress_params: WorkDoneProgressParams::default(),
+                    partial_result_params: PartialResultParams::default(),
+                })
+                .await;
+            (found.ok().flatten().into_iter().flatten())
+                .map(|highlight| highlight.range)
+                .collect()
+        }
+    }
+
+    /// The ranges around `iter` that make sense to select, the smallest
+    /// first, each within the next, as the server says, or none, if it
+    /// cannot say.
+    pub fn selection_ranges(
+        &self,
+        iter: &gtk::TextIter,
+    ) -> impl Future<Output = Vec<Range>> + use<> {
+        let request = self.position_request(iter, selects);
+        async move {
+            let Some((client, params)) = request else {
+                return Vec::new();
+            };
+            let found = client
+                .request::<SelectionRangeRequest>(SelectionRangeParams {
+                    text_document: params.text_document,
+                    positions: vec![params.position],
+                    work_done_progress_params: WorkDoneProgressParams::default(),
+                    partial_result_params: PartialResultParams::default(),
+                })
+                .await;
+            let mut ranges = Vec::new();
+            let mut next = found
+                .ok()
+                .flatten()
+                .and_then(|found| found.into_iter().next());
+            while let Some(SelectionRange { range, parent }) = next {
+                ranges.push(range);
+                next = parent.map(|parent| *parent);
+            }
+            ranges
         }
     }
 
@@ -1008,6 +1087,36 @@ impl Document {
         self.takes(|capabilities| on(capabilities.document_formatting_provider.as_ref()))
     }
 
+    /// Whether the server formats part of the file, with
+    /// [`format_range`](Self::format_range).
+    pub fn formats_range(&self) -> bool {
+        self.takes(|capabilities| on(capabilities.document_range_formatting_provider.as_ref()))
+    }
+
+    /// Whether the server finds where in the file things are used, with
+    /// [`uses`](Self::uses).
+    pub fn finds_uses(&self) -> bool {
+        self.takes(finds_uses)
+    }
+
+    /// Whether the server finds where types are defined, with
+    /// [`type_definitions`](Self::type_definitions).
+    pub fn finds_type_definitions(&self) -> bool {
+        self.takes(defines_types)
+    }
+
+    /// Whether the server finds where things are implemented, with
+    /// [`implementations`](Self::implementations).
+    pub fn finds_implementations(&self) -> bool {
+        self.takes(implements)
+    }
+
+    /// Whether the server says what makes sense to select, with
+    /// [`selection_ranges`](Self::selection_ranges).
+    pub fn selects(&self) -> bool {
+        self.takes(selects)
+    }
+
     /// Whether the server says what symbol is somewhere and where it is
     /// referred to, for the find page to pick it and list its references.
     pub fn finds_symbols(&self) -> bool {
@@ -1061,13 +1170,45 @@ impl Document {
     /// Every place where what is at `iter` is defined, by its name's range
     /// where the server says, as it says, or none if it cannot say.
     pub fn definitions(&self, iter: &gtk::TextIter) -> impl Future<Output = Vec<Location>> + use<> {
-        let request = self.position_request(iter, defines);
+        self.locations::<GotoDefinition>(iter, defines)
+    }
+
+    /// Every place where the type of what is at `iter` is defined, as
+    /// [`definitions`](Self::definitions) gives where it is.
+    pub fn type_definitions(
+        &self,
+        iter: &gtk::TextIter,
+    ) -> impl Future<Output = Vec<Location>> + use<> {
+        self.locations::<GotoTypeDefinition>(iter, defines_types)
+    }
+
+    /// Every place where what is at `iter`, such as an interface or one of
+    /// its methods, is implemented, as [`definitions`](Self::definitions)
+    /// gives where it is.
+    pub fn implementations(
+        &self,
+        iter: &gtk::TextIter,
+    ) -> impl Future<Output = Vec<Location>> + use<> {
+        self.locations::<GotoImplementation>(iter, implements)
+    }
+
+    /// The places that the request `R` finds for what is at `iter`, if the
+    /// server takes it, as `takes` says of its capabilities.
+    fn locations<R>(
+        &self,
+        iter: &gtk::TextIter,
+        takes: fn(&ServerCapabilities) -> bool,
+    ) -> impl Future<Output = Vec<Location>> + use<R>
+    where
+        R: Request<Params = GotoDefinitionParams, Result = Option<GotoDefinitionResponse>>,
+    {
+        let request = self.position_request(iter, takes);
         async move {
             let Some((client, params)) = request else {
                 return Vec::new();
             };
             let response = client
-                .request::<GotoDefinition>(GotoDefinitionParams {
+                .request::<R>(GotoDefinitionParams {
                     text_document_position_params: params,
                     work_done_progress_params: WorkDoneProgressParams::default(),
                     partial_result_params: PartialResultParams::default(),
@@ -1200,6 +1341,35 @@ fn defines(capabilities: &ServerCapabilities) -> bool {
     on(capabilities.definition_provider.as_ref())
 }
 
+/// Whether a server finds where in a file things are used.
+fn finds_uses(capabilities: &ServerCapabilities) -> bool {
+    on(capabilities.document_highlight_provider.as_ref())
+}
+
+/// Whether a server finds where types are defined.
+fn defines_types(capabilities: &ServerCapabilities) -> bool {
+    !matches!(
+        capabilities.type_definition_provider,
+        None | Some(TypeDefinitionProviderCapability::Simple(false))
+    )
+}
+
+/// Whether a server finds where things are implemented.
+fn implements(capabilities: &ServerCapabilities) -> bool {
+    !matches!(
+        capabilities.implementation_provider,
+        None | Some(ImplementationProviderCapability::Simple(false))
+    )
+}
+
+/// Whether a server says what makes sense to select.
+fn selects(capabilities: &ServerCapabilities) -> bool {
+    !matches!(
+        capabilities.selection_range_provider,
+        None | Some(SelectionRangeProviderCapability::Simple(false))
+    )
+}
+
 /// Whether a server gives the signatures of what is called.
 fn helps_sign(capabilities: &ServerCapabilities) -> bool {
     capabilities.signature_help_provider.is_some()
@@ -1213,6 +1383,18 @@ fn completes(capabilities: &ServerCapabilities) -> bool {
 /// Whether a server takes requests that `provider`, its capability, is for.
 fn on<T>(provider: Option<&OneOf<bool, T>>) -> bool {
     !matches!(provider, None | Some(OneOf::Left(false)))
+}
+
+/// How to format: indenting by `tab_size` columns, with spaces if `spaces`,
+/// trimming lines, and ending the file with a line break if `whole`.
+fn formatting_options(tab_size: u32, spaces: bool, whole: bool) -> FormattingOptions {
+    FormattingOptions {
+        tab_size,
+        insert_spaces: spaces,
+        trim_trailing_whitespace: Some(true),
+        insert_final_newline: Some(whole),
+        ..Default::default()
+    }
 }
 
 /// Whether `c` is one of a server's `triggers`.

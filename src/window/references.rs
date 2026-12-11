@@ -1,5 +1,6 @@
-//! Finding references: a popover at the cursor listing where what is there
-//! is used and defined, by file and line, with each line's text.
+//! Finding references and implementations: a popover at the cursor listing
+//! where what is there is used and defined, or implemented, by file and
+//! line, with each line's text.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -24,6 +25,9 @@ const SHOWN: usize = 1000;
 /// How many characters of a place's line show at the most.
 const LINE_CHARS: usize = 200;
 
+/// What a list is of, singular and plural.
+type Noun = (&'static str, &'static str);
+
 /// Asks the selected tab's server where what is at its cursor is used, then
 /// lists the places there, or says there are none.
 pub fn find(win: &Window) {
@@ -35,15 +39,49 @@ pub fn find(win: &Window) {
         return;
     };
     let request = document.references(&editor.cursor());
-    let encoding = document.encoding();
+    let request = async move { request.await.unwrap_or_default() };
+    show(
+        win,
+        &editor,
+        request,
+        document.encoding(),
+        ("reference", "references"),
+    );
+}
+
+/// Asks the selected tab's server where what is at its cursor, such as an
+/// interface or one of its methods, is implemented, then lists the places
+/// there, or says there are none.
+pub fn find_implementations(win: &Window) {
+    let Some(editor) = win.current_editor() else {
+        return;
+    };
+    let Some(document) = editor.serving(Document::finds_implementations) else {
+        win.toast("No language server to find implementations with");
+        return;
+    };
+    let request = document.implementations(&editor.cursor());
+    let noun = ("implementation", "implementations");
+    show(win, &editor, request, document.encoding(), noun);
+}
+
+/// Lists the places that `request` finds, of what `noun` names, in a
+/// popover at `editor`'s cursor, or says there are none.
+fn show(
+    win: &Window,
+    editor: &Editor,
+    request: impl Future<Output = Vec<Location>> + 'static,
+    encoding: Encoding,
+    noun: Noun,
+) {
     let (win, editor) = (win.downgrade(), editor.downgrade());
     glib::spawn_future_local(async move {
-        let mut found = request.await.unwrap_or_default();
+        let mut found = request.await;
         let Some(window) = win.upgrade() else {
             return;
         };
         if found.is_empty() {
-            window.toast("No references found");
+            window.toast(&format!("No {} found", noun.1));
             return;
         }
         found.sort_by(|a, b| (a.uri.as_str(), a.range.start).cmp(&(b.uri.as_str(), b.range.start)));
@@ -57,13 +95,13 @@ pub fn find(win: &Window) {
         };
         // Moot once another tab is selected.
         if window.current_editor().as_ref() == Some(&editor) {
-            list(&window, &editor, found, count, &lines, encoding);
+            list(&window, &editor, found, count, &lines, encoding, noun);
         }
     });
 }
 
-/// Shows `found`, of `count` places, with their lines' text, from `lines`, in
-/// a popover at `editor`'s cursor.
+/// Shows `found`, of `count` places, of what `noun` names, with their lines'
+/// text, from `lines`, in a popover at `editor`'s cursor.
 fn list(
     win: &Window,
     editor: &Editor,
@@ -71,6 +109,7 @@ fn list(
     count: usize,
     lines: &HashMap<(String, u32), String>,
     encoding: Encoding,
+    (one, many): Noun,
 ) {
     let root = win.project();
     let rows = gtk::ListBox::builder()
@@ -112,11 +151,11 @@ fn list(
     }
     let title = gtk::Label::builder()
         .label(match count {
-            1 => "1 reference".to_owned(),
+            1 => format!("1 {one}"),
             _ if count > found.len() => {
-                format!("{count} references, the first {} shown", found.len())
+                format!("{count} {many}, the first {} shown", found.len())
             }
-            _ => format!("{count} references"),
+            _ => format!("{count} {many}"),
         })
         .xalign(0.0)
         .margin_start(6)

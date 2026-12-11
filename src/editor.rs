@@ -4,9 +4,12 @@
 pub mod code_actions;
 pub mod comment;
 pub mod hover;
+pub mod selection;
 pub mod signature;
+pub mod uses;
 
 use std::borrow::Cow;
+use std::future::Future;
 use std::rc::Rc;
 
 use adw::prelude::*;
@@ -104,6 +107,9 @@ mod imp {
         pub(super) held: Cell<bool>,
         /// Hides the cursor's position a moment after it last moved.
         position_timer: crate::ui::Timer,
+        /// The selections that growing the selection went through, the
+        /// first as it was before, the last as it is, for shrinking it back.
+        pub(super) grown: RefCell<Vec<(i32, i32)>>,
     }
 
     #[glib::object_subclass]
@@ -204,6 +210,7 @@ mod imp {
             column.append(&overlay);
             obj.set_child(Some(&column));
             crate::editor::signature::attach(&obj);
+            crate::editor::uses::attach(&obj);
             // Once the view is in its scrolled window, whose scrolling the
             // hover watches.
             Hover::new(&obj);
@@ -555,20 +562,57 @@ impl Editor {
             .cloned()
     }
 
-    /// Readies the menu as it opens: Find Symbol, Format and Code Actions,
-    /// where the file's servers do them, and spelling corrections.
+    /// Readies the menu as it opens: going to definitions, finding
+    /// references and implementations, Find Symbol, Format, Format Selection
+    /// and Code Actions, where the file's servers do them, and spelling
+    /// corrections.
     fn menu_opening(&self) {
         let imp = self.imp();
+        let finding = [
+            (
+                Document::finds_definitions as fn(&Document) -> bool,
+                "Go to _Definition",
+                "win.go-to-definition",
+            ),
+            (
+                Document::finds_type_definitions,
+                "Go to _Type Definition",
+                "win.go-to-type-definition",
+            ),
+            (
+                Document::finds_references,
+                "Find _References",
+                "win.find-references",
+            ),
+            (
+                Document::finds_implementations,
+                "Find _Implementations",
+                "win.find-implementations",
+            ),
+        ]
+        .map(|(does, label, action)| {
+            self.serving(does)
+                .is_some()
+                .then(|| menu_item(label, action))
+        });
         let symbols = self.serving(Document::finds_symbols).is_some();
         let formats = self.serving(Document::formats).is_some();
+        let formats_selection =
+            imp.buffer.has_selection() && self.serving(Document::formats_range).is_some();
         let actions = (self.documents().iter()).any(|document| document.offers_code_actions());
         if let (Some(section), Some(offered)) = (imp.server_section.get(), imp.code_actions.get()) {
             section.remove_all();
+            for item in finding.iter().flatten() {
+                section.append_item(item);
+            }
             if symbols {
                 section.append_item(&menu_item("Find _Symbol", "win.find-symbol"));
             }
             if formats {
                 section.append_item(&menu_item("_Format", "win.format"));
+            }
+            if formats_selection {
+                section.append_item(&menu_item("Format _Selection", "win.format-selection"));
             }
             if actions {
                 section.append_item(&offered.item());
@@ -915,10 +959,40 @@ impl Editor {
         let Some(document) = self.serving(Document::formats) else {
             return;
         };
-        let imp = self.imp();
-        let view = &imp.view;
-        let generation = imp.generation.get();
+        let view = &self.imp().view;
         let request = document.format(view.tab_width(), view.is_insert_spaces_instead_of_tabs());
+        self.reformat(&document, request).await;
+    }
+
+    /// Has the first of the file's servers that formats part of a file
+    /// format the selected text, as [`format`](Self::format) does the file.
+    pub async fn format_selection(&self) {
+        let imp = self.imp();
+        let Some((start, end)) = imp.buffer.selection_bounds() else {
+            return;
+        };
+        let Some(document) = self.serving(Document::formats_range) else {
+            return;
+        };
+        let view = &imp.view;
+        let request = document.format_range(
+            &start,
+            &end,
+            view.tab_width(),
+            view.is_insert_spaces_instead_of_tabs(),
+        );
+        self.reformat(&document, request).await;
+    }
+
+    /// Makes the edits that `request` of `document`'s server comes to, if
+    /// it answers in time and the text has not changed meanwhile.
+    async fn reformat(
+        &self,
+        document: &Document,
+        request: impl Future<Output = Option<Vec<lsp_types::TextEdit>>>,
+    ) {
+        let imp = self.imp();
+        let generation = imp.generation.get();
         let Ok(Some(edits)) = glib::future_with_timeout(FORMAT_TIMEOUT, request).await else {
             return;
         };

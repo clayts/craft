@@ -194,6 +194,9 @@ namespace = { light = "#986a44", dark = "#cdab8f" }
 # hover = "…"
 # Behind the selected match when searching.
 # search_selection = "…"
+# Behind each use of what is at the cursor, faintly the scheme's text colour
+# if unset.
+# symbol_uses = "…"
 # The cursor's line and character, and behind it.
 # cursor_position = "…"
 # cursor_position_background = "…"

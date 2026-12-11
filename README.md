@@ -83,18 +83,18 @@ first group, and so on.
 
 Shortcuts that no menu shows:
 
-| Shortcut                          | Action                   |
-| --------------------------------- | ------------------------ |
-| F9                                | Show or hide the sidebar |
-| Ctrl+N                            | New file                 |
-| Ctrl+W                            | Close tab                |
-| Ctrl+Q                            | Quit                     |
-| Ctrl+click                        | Go to definition         |
-| Ctrl+E                            | Find references          |
-| Ctrl+R                            | Rename symbol            |
-| Ctrl+/                            | Comment or uncomment     |
-| Ctrl+G, Ctrl+Shift+G              | Next, previous match     |
-| Ctrl+C, Ctrl+X, with no selection | Copy, cut the line       |
+| Shortcut                          | Action                     |
+| --------------------------------- | -------------------------- |
+| F9                                | Show or hide the sidebar   |
+| Ctrl+N                            | New file                   |
+| Ctrl+W                            | Close tab                  |
+| Ctrl+Q                            | Quit                       |
+| Ctrl+click                        | Go to definition           |
+| Ctrl+R                            | Rename symbol              |
+| Ctrl+/                            | Comment or uncomment       |
+| Ctrl+G, Ctrl+Shift+G              | Next, previous match       |
+| Ctrl+C, Ctrl+X, with no selection | Copy, cut the line         |
+| Alt+Shift+Right, Alt+Shift+Left   | Grow, shrink the selection |
 
 ## Languages
 
@@ -188,6 +188,12 @@ SuperHTML only checks HTML, which the HTML server formats. Of Craft's own
 choices, one not found is an error only if none of its language's servers is
 found. rust-analyzer runs clippy where its settings say to, as `settings` in
 the configuration shows.
+
+Where a file's servers do so, the menu goes to a definition, or to that of a
+type, finds references and implementations, and formats the file, or only what
+is selected. As the cursor rests on a name, its other uses in the file are
+shaded, and growing the selection takes in the syntax around it, a step at a
+time, which shrinking it undoes.
 
 ## Configuration
 

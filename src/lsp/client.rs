@@ -32,13 +32,14 @@ use lsp_types::{
     HoverClientCapabilities, InitializeParams, MarkupKind, MessageType, NumberOrString,
     ParameterInformationSettings, PositionEncodingKind, ProgressParams, ProgressParamsValue,
     PublishDiagnosticsClientCapabilities, PublishDiagnosticsParams, RegistrationParams,
-    RenameClientCapabilities, ResourceOperationKind, SemanticTokenModifier, SemanticTokenType,
-    SemanticTokensClientCapabilities, SemanticTokensClientCapabilitiesRequests,
-    SemanticTokensFullOptions, SemanticTokensWorkspaceClientCapabilities, ServerCapabilities,
-    ShowMessageParams, SignatureHelpClientCapabilities, SignatureInformationSettings,
-    TextDocumentClientCapabilities, TextDocumentSyncClientCapabilities, TokenFormat,
-    UnregistrationParams, Uri, WindowClientCapabilities, WorkDoneProgress,
-    WorkspaceClientCapabilities, WorkspaceEdit, WorkspaceEditClientCapabilities, WorkspaceFolder,
+    RenameClientCapabilities, ResourceOperationKind, SelectionRangeClientCapabilities,
+    SemanticTokenModifier, SemanticTokenType, SemanticTokensClientCapabilities,
+    SemanticTokensClientCapabilitiesRequests, SemanticTokensFullOptions,
+    SemanticTokensWorkspaceClientCapabilities, ServerCapabilities, ShowMessageParams,
+    SignatureHelpClientCapabilities, SignatureInformationSettings, TextDocumentClientCapabilities,
+    TextDocumentSyncClientCapabilities, TokenFormat, UnregistrationParams, Uri,
+    WindowClientCapabilities, WorkDoneProgress, WorkspaceClientCapabilities, WorkspaceEdit,
+    WorkspaceEditClientCapabilities, WorkspaceFolder,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -1075,6 +1076,24 @@ impl Registration {
             request::Formatting::METHOD => {
                 set(&mut capabilities.document_formatting_provider, options);
             }
+            request::RangeFormatting::METHOD => {
+                set(
+                    &mut capabilities.document_range_formatting_provider,
+                    options,
+                );
+            }
+            request::DocumentHighlightRequest::METHOD => {
+                set(&mut capabilities.document_highlight_provider, options);
+            }
+            request::SelectionRangeRequest::METHOD => {
+                set(&mut capabilities.selection_range_provider, options);
+            }
+            request::GotoTypeDefinition::METHOD => {
+                set(&mut capabilities.type_definition_provider, options);
+            }
+            request::GotoImplementation::METHOD => {
+                set(&mut capabilities.implementation_provider, options);
+            }
             request::CodeActionRequest::METHOD => {
                 set(&mut capabilities.code_action_provider, options);
             }
@@ -1317,6 +1336,15 @@ fn text_document_capabilities() -> TextDocumentClientCapabilities {
         formatting: Some(DynamicRegistrationClientCapabilities {
             dynamic_registration: dynamic,
         }),
+        range_formatting: Some(DynamicRegistrationClientCapabilities {
+            dynamic_registration: dynamic,
+        }),
+        document_highlight: Some(DynamicRegistrationClientCapabilities {
+            dynamic_registration: dynamic,
+        }),
+        selection_range: Some(SelectionRangeClientCapabilities {
+            dynamic_registration: dynamic,
+        }),
         rename: Some(RenameClientCapabilities {
             dynamic_registration: dynamic,
             prepare_support: Some(true),
@@ -1324,6 +1352,14 @@ fn text_document_capabilities() -> TextDocumentClientCapabilities {
         }),
         signature_help: Some(signature_help_capabilities()),
         definition: Some(GotoCapability {
+            dynamic_registration: dynamic,
+            link_support: Some(true),
+        }),
+        type_definition: Some(GotoCapability {
+            dynamic_registration: dynamic,
+            link_support: Some(true),
+        }),
+        implementation: Some(GotoCapability {
             dynamic_registration: dynamic,
             link_support: Some(true),
         }),

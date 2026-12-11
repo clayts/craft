@@ -227,6 +227,8 @@ pub struct Colors {
     pub hover: Option<Shaded<Color>>,
     /// Behind the selected match of an editor being searched.
     pub search_selection: Option<Shaded<Color>>,
+    /// Behind the uses of what is at the cursor.
+    pub symbol_uses: Option<Shaded<Color>>,
     /// The cursor's line and character, in an editor's corner.
     pub cursor_position: Option<Shaded<Color>>,
     /// Behind the cursor's line and character.
