@@ -1,10 +1,9 @@
 //! Language server support: a window runs a server per language, and the
-//! language's linters beside it, some only where the project configures them,
-//! for its project folder if it shows one, found on the project's `PATH`, and
-//! connects each open file to them. What only one of a file's servers can
-//! answer, such as what completes a word, is asked of the first that says it
-//! does it, those the project configures first; what they find wrong, and
-//! their fixes, come from all.
+//! language's linters beside it, for its project folder if it shows one, found
+//! on the project's `PATH`, and connects each open file to them. What only one
+//! of a file's servers can answer, such as what completes a word, is asked of
+//! the first that says it does it, the language's server before its linters;
+//! what they find wrong, and their fixes, come from all.
 
 mod actions;
 mod client;
@@ -52,40 +51,18 @@ type SharedEnvironment = Shared<LocalBoxFuture<'static, Rc<Environment>>>;
 
 /// A language server: the command lines to try, the first found on the
 /// project's `PATH` winning, the `GtkSourceView` languages it serves with the
-/// LSP identifier of each, whether it is a linter, and the files that a
-/// project configures it in, if it is for projects that do.
+/// LSP identifier of each, and whether it is a linter.
 #[derive(Clone, Copy)]
 struct Server {
     commands: &'static [&'static [&'static str]],
     languages: &'static [(&'static str, &'static str)],
     /// Whether it is one of a language's linters, which the configuration
-    /// gives apart from its server, and which are asked after it, unless the
-    /// project configures them. A linter not found is no error, as it is up
-    /// to the project to have it, unless the project configures it.
+    /// gives apart from its server, and which are asked after it. A linter
+    /// not found is no error, as it is up to the project to have it.
     lints: bool,
-    /// Files one of which a project folder must hold for the server to run
-    /// for it, as the project configures it there, or none if it runs for
-    /// any. Such a server is asked before others, as it knows the project's
-    /// ways, such as how it formats, and is missed if not found.
-    requires: &'static [&'static str],
 }
 
 impl Server {
-    /// Whether it runs for the project folder `root`, if any.
-    fn applies(&self, root: Option<&gio::File>) -> bool {
-        self.requires.is_empty()
-            || root.is_some_and(|root| {
-                (self.requires.iter())
-                    .any(|file| root.child(file).query_exists(gio::Cancellable::NONE))
-            })
-    }
-
-    /// Whether its absence is worth telling of: unless it is a linter that
-    /// the project does without.
-    fn is_missed(&self) -> bool {
-        !self.lints || !self.requires.is_empty()
-    }
-
     /// The name of the server's first program, which stands for the server
     /// until one is found.
     fn name(&self) -> &'static str {
@@ -120,7 +97,6 @@ const fn known(
         commands,
         languages,
         lints: false,
-        requires: &[],
     }
 }
 
@@ -133,15 +109,6 @@ const fn linter(
         commands,
         languages,
         lints: true,
-        requires: &[],
-    }
-}
-
-/// `server`, for projects that configure it in one of `files`.
-const fn configured(server: Server, files: &'static [&'static str]) -> Server {
-    Server {
-        requires: files,
-        ..server
     }
 }
 
@@ -159,22 +126,12 @@ const LINTERS: &[Server] = &[
         &[&["ruff", "server"]],
         &[("python3", "python"), ("python", "python")],
     ),
-    // Only where the project configures it, as otherwise it holds the code
-    // to rules and a style the project has not chosen, such as indenting
-    // with tabs, where the TypeScript server checks and formats as well.
-    configured(
-        linter(
-            &[&["biome", "lsp-proxy"]],
-            &[
-                ("js", "javascript"),
-                ("jsx", "javascriptreact"),
-                ("typescript", "typescript"),
-                ("typescript-jsx", "typescriptreact"),
-                ("json", "json"),
-                ("css", "css"),
-            ],
-        ),
-        &["biome.json", "biome.jsonc"],
+    // The JSON and CSS servers format only if their settings say to. Not for
+    // JavaScript and TypeScript, whose server checks and formats them, and
+    // whose code Biome would hold to rules of its own, such as against `any`.
+    linter(
+        &[&["biome", "lsp-proxy"]],
+        &[("json", "json"), ("css", "css")],
     ),
     // The HTML server checks only the CSS and JavaScript within, and formats
     // only if its settings say to.
@@ -256,10 +213,7 @@ const KNOWN: &[Server] = &[
         &[&["OmniSharp", "--languageserver"], &["csharp-ls"]],
         &[("c-sharp", "csharp")],
     ),
-    known(
-        &[&["kotlin-lsp", "--stdio"], &["kotlin-language-server"]],
-        &[("kotlin", "kotlin")],
-    ),
+    known(&[&["kotlin-language-server"]], &[("kotlin", "kotlin")]),
     known(&[&["sourcekit-lsp"]], &[("swift", "swift")]),
     known(
         &[&["ruby-lsp"], &["solargraph", "stdio"]],
@@ -311,7 +265,6 @@ const KNOWN: &[Server] = &[
         ],
     ),
     known(&[&["vala-language-server"]], &[("vala", "vala")]),
-    known(&[&["ada_language_server"]], &[("ada", "ada")]),
     known(&[&["astro-ls", "--stdio"]], &[("astro", "astro")]),
     known(
         &[&["autotools-language-server"]],
@@ -326,28 +279,14 @@ const KNOWN: &[Server] = &[
         &[&["blueprint-compiler", "lsp"]],
         &[("blueprint", "blueprint")],
     ),
-    known(&[&["cl-lsp"]], &[("commonlisp", "lisp")]),
     known(&[&["serve-d"]], &[("d", "d")]),
-    known(&[&["djlsp"]], &[("dtl", "htmldjango")]),
     known(
-        &[
-            &["expert", "--stdio"],
-            &["elixir-ls"],
-            &["lexical"],
-            &["nextls", "--stdio"],
-        ],
+        &[&["expert", "--stdio"], &["elixir-ls"]],
         &[("elixir", "elixir")],
     ),
-    known(
-        &[&["elp", "server"], &["erlang_ls"]],
-        &[("erlang", "erlang")],
-    ),
+    known(&[&["elp", "server"]], &[("erlang", "erlang")]),
     known(&[&["fsautocomplete"]], &[("fsharp", "fsharp")]),
     known(&[&["fish-lsp", "start"]], &[("fish", "fish")]),
-    known(
-        &[&["forth-lsp"]],
-        &[("forth", "forth"), ("ansforth94", "forth")],
-    ),
     known(&[&["fortls"]], &[("fortran", "fortran")]),
     known(&[&["dot-language-server", "--stdio"]], &[("dot", "dot")]),
     known(
@@ -359,17 +298,6 @@ const KNOWN: &[Server] = &[
         &[("groovy", "groovy"), ("gradle", "groovy")],
     ),
     known(
-        &[&[
-            "julia",
-            "--startup-file=no",
-            "--history-file=no",
-            "--quiet",
-            "-e",
-            "using LanguageServer; runserver()",
-        ]],
-        &[("julia", "julia")],
-    ),
-    known(
         &[&["lake", "serve"], &["lean", "--server"]],
         &[("lean", "lean")],
     ),
@@ -377,51 +305,21 @@ const KNOWN: &[Server] = &[
         &[&["matlab-language-server", "--stdio"]],
         &[("matlab", "matlab")],
     ),
-    known(&[&["pasls"]], &[("pascal", "pascal")]),
     known(&[&["perlnavigator", "--stdio"]], &[("perl", "perl")]),
-    known(
-        &[&[
-            "swipl",
-            "-g",
-            "use_module(library(lsp_server)).",
-            "-g",
-            "lsp_server:main",
-            "-t",
-            "halt",
-            "--",
-            "stdio",
-        ]],
-        &[("prolog", "prolog")],
-    ),
     known(
         &[&["protols"], &["buf", "lsp", "serve"]],
         &[("proto", "proto")],
     ),
     known(
-        &[&["puppet-languageserver", "--stdio"]],
-        &[("puppet", "puppet")],
-    ),
-    known(
         &[&["R", "--no-echo", "-e", "languageserver::run()"]],
         &[("r", "r")],
     ),
-    known(&[&["esbonio"]], &[("rst", "restructuredtext")]),
-    known(&[&["rpm_lsp_server", "--stdio"]], &[("rpmspec", "rpmspec")]),
     known(&[&["metals"]], &[("scala", "scala")]),
     known(
-        &[
-            &["nomicfoundation-solidity-language-server", "--stdio"],
-            &["solc", "--lsp"],
-        ],
+        &[&["vscode-solidity-server", "--stdio"], &["solc", "--lsp"]],
         &[("solidity", "solidity")],
     ),
-    known(
-        &[
-            &["sqls"],
-            &["sql-language-server", "up", "--method", "stdio"],
-        ],
-        &[("sql", "sql")],
-    ),
+    known(&[&["sqls"]], &[("sql", "sql")]),
     known(&[&["millet-ls"]], &[("sml", "sml")]),
     known(
         &[&["verible-verilog-ls"], &["svls"]],
@@ -429,11 +327,7 @@ const KNOWN: &[Server] = &[
     ),
     known(&[&["vhdl_ls"]], &[("vhdl", "vhdl")]),
     known(&[&["tclsp"]], &[("tcl", "tcl")]),
-    known(
-        &[&["twiggy-language-server", "--stdio"]],
-        &[("twig", "twig")],
-    ),
-    known(&[&["yls"]], &[("yara", "yara")]),
+    known(&[&["yr-ls"]], &[("yara", "yara")]),
 ];
 
 /// The servers to run: those Craft knows of, but for the languages the
@@ -532,7 +426,6 @@ fn add(servers: &mut Vec<Server>, command: &'static [&'static str], id: &str, li
             commands: vec![command].leak(),
             languages: languages.leak(),
             lints,
-            requires: &[],
         });
     }
 }
@@ -557,23 +450,16 @@ pub fn config_errors() -> impl Iterator<Item = String> {
 }
 
 /// Of `servers`, by index, those for the `GtkSourceView` language
-/// `language` that run for the project folder `root`, if any, with the
-/// language's LSP identifier, in the order they are asked: those the project
-/// configures first, then the language's server, then its linters.
-fn serving(
-    servers: &[Server],
-    language: &str,
-    root: Option<&gio::File>,
-) -> Vec<(usize, &'static str)> {
-    let mut serving: Vec<(usize, &'static str)> = (servers.iter().enumerate())
-        .filter(|(_, server)| server.applies(root))
-        .filter_map(|(index, server)| {
-            let &(_, id) = (server.languages.iter()).find(|&&(name, _)| name == language)?;
-            Some((index, id))
-        })
-        .collect();
-    serving.sort_by_key(|&(index, _)| servers[index].requires.is_empty());
-    serving
+/// `language`, with the language's LSP identifier, the language's server
+/// before its linters.
+fn serving<'a>(
+    servers: &'a [Server],
+    language: &'a str,
+) -> impl Iterator<Item = (usize, &'static str)> + 'a {
+    (servers.iter().enumerate()).filter_map(move |(index, server)| {
+        let &(_, id) = (server.languages.iter()).find(|&&(name, _)| name == language)?;
+        Some((index, id))
+    })
 }
 
 /// A window's language servers, by server.
@@ -607,16 +493,15 @@ impl Servers {
     }
 
     /// Connects `editor` to the server for its language, and its linters,
-    /// starting them if needed, those the project configures for itself
-    /// first, to be asked first. Its documents, if any, go first, for their
-    /// servers to hear them close before others open.
+    /// starting them if needed, the server to be asked first. Its documents,
+    /// if any, go first, for their servers to hear them close before others
+    /// open.
     pub fn attach(&self, editor: &Editor) {
         editor.set_documents(Vec::new());
         let Some(name) = editor.language() else {
             return;
         };
-        let root = self.root.borrow().clone();
-        let documents = (serving(&SERVERS, &name, root.as_ref()).into_iter())
+        let documents = serving(&SERVERS, &name)
             .filter_map(|(index, language)| {
                 Some(Document::new(&self.client(index)?, editor, language))
             })
@@ -646,7 +531,7 @@ impl Servers {
         if let Some(environment) = environment.peek()
             && environment.find(server.commands).is_none()
         {
-            if server.is_missed() {
+            if !server.lints {
                 self.status.error(server.name(), &server.not_found());
             }
             return None;
@@ -833,30 +718,13 @@ mod tests {
     }
 
     #[test]
-    fn configured_servers_run_where_configured_and_are_asked_first() {
-        let mut all = servers(&BTreeMap::new());
-        all.extend(linters(&BTreeMap::new()));
-        let firsts = |root: &gio::File| -> Vec<&str> {
-            (serving(&all, "typescript", Some(root)).into_iter())
-                .map(|(index, _)| all[index].name())
-                .collect()
-        };
-        let root = std::env::temp_dir().join(format!("craft-test-{}", std::process::id()));
-        std::fs::create_dir_all(&root).unwrap();
-        let folder = gio::File::for_path(&root);
-        assert_eq!(firsts(&folder), ["tsc"]);
-        assert_eq!(serving(&all, "typescript", None).len(), 1);
-        std::fs::write(root.join("biome.json"), "{}").unwrap();
-        assert_eq!(firsts(&folder), ["biome", "tsc"]);
-        std::fs::remove_dir_all(&root).unwrap();
-        // Configured, it is missed where it is not found; else not.
-        let biome = (all.iter())
-            .find(|server| server.name() == "biome")
-            .unwrap();
-        assert!(biome.lints && biome.is_missed());
-        let ruff = (all.iter()).find(|server| server.name() == "ruff").unwrap();
-        assert!(!ruff.is_missed());
-        assert!(server(&all, "rust").unwrap().is_missed());
+    fn servers_are_asked_before_linters() {
+        let mut all = linters(&BTreeMap::new());
+        all.splice(0..0, servers(&BTreeMap::new()));
+        let names: Vec<&str> = serving(&all, "python3")
+            .map(|(index, _)| all[index].name())
+            .collect();
+        assert_eq!(names, ["basedpyright-langserver", "ruff"]);
     }
 
     #[test]
@@ -877,7 +745,7 @@ mod tests {
         assert_eq!(linting("markdown").len(), 0);
         assert_eq!(linting("ini"), [&["ini-lint"][..]]);
         assert_eq!(linting("rust"), [&["pylint-ls"][..]]);
-        assert_eq!(linting("typescript"), [&["biome", "lsp-proxy"][..]]);
+        assert_eq!(linting("json"), [&["biome", "lsp-proxy"][..]]);
         assert!(linters.iter().all(|linter| linter.lints));
         // The language's server is still its server.
         let servers = servers(&BTreeMap::new());

@@ -272,7 +272,7 @@ impl Client {
         }
         let Some((program, command)) = environment.find(self.server.commands) else {
             // A linter is the project's to have, or not.
-            if self.server.is_missed() {
+            if !self.server.lints {
                 self.status.error(self.name(), &self.server.not_found());
             }
             self.state.replace(State::Stopped);

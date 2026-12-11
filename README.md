@@ -100,8 +100,9 @@ Shortcuts that no menu shows:
 
 Craft highlights every language GtkSourceView knows. For those below, it runs
 the language's server, the first of those listed that it finds, and beside it
-the language's linters, where they are found. Each language's identifier, by
-which the configuration names it, is in [`src/lsp/mod.rs`](src/lsp/mod.rs).
+the language's linters, where they are found, each of them in nixpkgs. Each
+language's identifier, by which the configuration names it, is in
+[`src/lsp/mod.rs`](src/lsp/mod.rs).
 
 | Language                          | Server                                                  | Linters                           |
 | --------------------------------- | ------------------------------------------------------- | --------------------------------- |
@@ -109,9 +110,9 @@ which the configuration names it, is in [`src/lsp/mod.rs`](src/lsp/mod.rs).
 | C, C++, Objective-C, CUDA, OpenCL | clangd                                                  | clang-tidy, run by the server     |
 | Go                                | gopls                                                   |                                   |
 | Python                            | basedpyright, pyright, ty or pylsp                      | Ruff                              |
-| JavaScript, TypeScript, JSX, TSX  | TypeScript 7's tsc, vtsls or typescript-language-server | Biome, where configured           |
-| JSON                              | vscode-json-language-server                             | Biome, where configured           |
-| CSS                               | vscode-css-language-server                              | Biome, where configured           |
+| JavaScript, TypeScript, JSX, TSX  | TypeScript 7's tsc, vtsls or typescript-language-server |                                   |
+| JSON                              | vscode-json-language-server                             | Biome                             |
+| CSS                               | vscode-css-language-server                              | Biome                             |
 | SCSS, Less                        | vscode-css-language-server                              |                                   |
 | HTML                              | vscode-html-language-server                             | SuperHTML                         |
 | Markdown                          | Marksman                                                | rumdl                             |
@@ -125,7 +126,7 @@ which the configuration names it, is in [`src/lsp/mod.rs`](src/lsp/mod.rs).
 | YAML                              | yaml-language-server                                    |                                   |
 | Java                              | Eclipse JDT LS                                          |                                   |
 | C#                                | OmniSharp or csharp-ls                                  |                                   |
-| Kotlin                            | kotlin-lsp or kotlin-language-server                    |                                   |
+| Kotlin                            | kotlin-language-server                                  |                                   |
 | Swift                             | SourceKit-LSP                                           |                                   |
 | PHP                               | Phpactor or Intelephense                                |                                   |
 | Haskell, Literate Haskell         | haskell-language-server                                 |                                   |
@@ -137,43 +138,32 @@ which the configuration names it, is in [`src/lsp/mod.rs`](src/lsp/mod.rs).
 | LaTeX, BibTeX                     | TexLab                                                  |                                   |
 | XML, XSLT, DTD, DocBook, Mallard  | LemMinX                                                 |                                   |
 | Vala                              | vala-language-server                                    |                                   |
-| Ada                               | ada_language_server                                     |                                   |
 | Astro                             | astro-ls                                                |                                   |
 | Makefile, Automake, M4            | autotools-language-server                               |                                   |
 | AWK                               | awk-language-server                                     |                                   |
 | Blueprint                         | blueprint-compiler                                      |                                   |
-| Common Lisp                       | cl-lsp                                                  |                                   |
 | D                                 | serve-d                                                 |                                   |
-| Django templates                  | djlsp                                                   |                                   |
-| Elixir                            | Expert, ElixirLS, Lexical or Next LS                    |                                   |
-| Erlang                            | ELP or erlang_ls                                        |                                   |
+| Elixir                            | Expert or ElixirLS                                      |                                   |
+| Erlang                            | ELP                                                     |                                   |
 | F#                                | FsAutoComplete                                          |                                   |
 | Fish                              | fish-lsp                                                |                                   |
-| Forth                             | forth-lsp                                               |                                   |
 | Fortran                           | fortls                                                  |                                   |
 | Graphviz                          | dot-language-server                                     |                                   |
 | GLSL                              | glsl_analyzer or glslls                                 |                                   |
 | Groovy, Gradle                    | groovy-language-server                                  |                                   |
-| Julia                             | LanguageServer.jl                                       |                                   |
 | Lean                              | Lake or Lean's                                          |                                   |
 | MATLAB                            | matlab-language-server                                  |                                   |
-| Pascal                            | pasls                                                   |                                   |
 | Perl                              | Perl Navigator                                          |                                   |
-| Prolog                            | SWI-Prolog's lsp_server                                 |                                   |
 | Protocol Buffers                  | protols or Buf                                          |                                   |
-| Puppet                            | puppet-languageserver                                   |                                   |
 | R                                 | the languageserver package                              |                                   |
-| reStructuredText                  | Esbonio                                                 |                                   |
-| RPM spec                          | rpm_lsp_server                                          |                                   |
 | Scala                             | Metals                                                  |                                   |
-| Solidity                          | the Nomic Foundation's or solc                          |                                   |
-| SQL                               | sqls or sql-language-server                             |                                   |
+| Solidity                          | vscode-solidity-server or solc                          |                                   |
+| SQL                               | sqls                                                    |                                   |
 | Standard ML                       | Millet                                                  |                                   |
 | Verilog, SystemVerilog            | Verible or svls                                         |                                   |
 | VHDL                              | vhdl_ls                                                 |                                   |
 | Tcl                               | tclsp                                                   |                                   |
-| Twig                              | Twiggy                                                  |                                   |
-| YARA                              | yls                                                     |                                   |
+| YARA                              | YARA-X                                                  |                                   |
 
 What a file's servers find wrong is underlined, whether they publish it or give
 it on request, with their fixes among the code actions. Where underlines
@@ -182,15 +172,11 @@ and information over a hint, as each server says of what it finds.
 
 What only one server can answer, such as completion, a description of what is
 under the pointer, renaming or formatting, is asked of the first of a file's
-servers that says it does it: a linter that the project configures, then the
-language's server, then its other linters. So linters format files that the
-language's server does not, as rumdl does Markdown, Ruff Python and SuperHTML
-HTML. Biome runs only for projects with a `biome.json` or `biome.jsonc`, as it
-would otherwise hold code to rules and a style the project has not chosen, and
-there it formats in place of the language's server. A linter not found is no
-error, unless the project configures it. Linters run by a server are run where
-they are installed, and clippy where rust-analyzer's settings say to, as
-`settings` below shows.
+servers that says it does it: the language's server, then its linters. So
+linters format files that the language's server does not, as rumdl does
+Markdown, Ruff Python, Biome JSON and CSS, and SuperHTML HTML. A linter not
+found is no error. Linters run by a server are run where they are installed,
+and clippy where rust-analyzer's settings say to, as `settings` below shows.
 
 ## Configuration
 
