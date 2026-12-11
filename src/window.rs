@@ -1423,7 +1423,6 @@ const ACTIONS: &[Action] = &[
     ),
     ("win.open-folder", Window::open_folder, None),
     ("win.open-file", Window::open_file, None),
-    (recent::CLEAR, |_| recent::clear(), None),
     (
         "win.launch-terminal",
         Window::launch_terminal,
