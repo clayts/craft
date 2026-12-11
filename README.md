@@ -189,8 +189,12 @@ and clippy where rust-analyzer's settings say to, as `settings` below shows.
 
 ## Configuration
 
-Craft reads `~/.config/craft/config.json` as it starts. Every setting is
-optional:
+Craft reads `~/.config/craft/config.json` as it starts, or `config.json` in
+`$XDG_CONFIG_HOME/craft` where that is set. Every setting is optional, and a
+setting Craft does not know is an error. If the file cannot be read or used,
+Craft starts with none of it, and what is wrong with it shows among the
+problems in the sidebar of the first window, as does a setting that cannot be
+used, such as a language there is none of:
 
 ```json
 {
