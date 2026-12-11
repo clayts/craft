@@ -634,7 +634,9 @@ mod tests {
         let rust = &config.settings(&["rust-analyzer"]).unwrap()["rust-analyzer"];
         assert_eq!(rust["check"]["command"], "clippy");
         assert_eq!(
-            config.settings(&["nixd"]).unwrap()["nixd"]["formatting"]["command"][0],
+            config
+                .settings(&["nixd", "--semantic-tokens=true"])
+                .unwrap()["nixd"]["formatting"]["command"][0],
             "nixfmt"
         );
     }
@@ -693,6 +695,10 @@ mod tests {
         );
         assert_eq!(initialization(&["solargraph", "stdio"])["formatting"], true);
         let defaults = parse("").unwrap();
+        assert_eq!(
+            defaults.language_servers()["nix"],
+            [server(&[&["nixd", "--semantic-tokens=true"], &["nil"]])]
+        );
         assert_eq!(
             defaults.settings(&["nil"]).unwrap()["nil"]["formatting"]["command"],
             serde_json::json!(["nixfmt"])

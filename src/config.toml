@@ -281,6 +281,10 @@ settings.haskell.plugin.semanticTokens.globalOn = true
 command = ["neocmakelsp", "stdio"]
 initialization.semantic_token = true
 
+# nixd picks things out only if told to as it starts.
+[servers.nixd]
+command = ["nixd", "--semantic-tokens=true"]
+
 # nil formats only if given a formatter: nixfmt, as nixd uses unless told
 # otherwise.
 [servers.nil]
