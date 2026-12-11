@@ -22,6 +22,21 @@ const SHOWN: usize = 8;
 /// a project or in a tab.
 pub const OPEN: &str = "win.open-recent";
 
+/// The window's action forgetting every folder and file opened lately.
+pub const CLEAR: &str = "win.clear-recent";
+
+/// Forgets every folder and file Craft opened lately, leaving those other
+/// applications opened.
+pub fn clear() {
+    let manager = gtk::RecentManager::default();
+    for info in manager.items() {
+        if info.has_application(APP) {
+            // Gone already, if removed elsewhere meanwhile.
+            let _ = manager.remove_item(&info.uri());
+        }
+    }
+}
+
 /// Notes that `folder` was opened as a project.
 pub fn add_folder(folder: &gio::File) {
     add(folder, FOLDER);
@@ -72,17 +87,23 @@ pub fn menu() -> gio::Menu {
     follow(&menu, move |recent| {
         let Some(menu) = weak.upgrade() else { return };
         menu.remove_all();
+        if recent.is_empty() {
+            // With an action the window lacks, it cannot be chosen.
+            menu.append(Some("No Recent Items"), Some("win.nothing"));
+            return;
+        }
+        let items = gio::Menu::new();
         for uri in recent {
             // Underscores in names would be taken as mnemonics.
             let label = display_name(&gio::File::for_uri(uri)).replace('_', "__");
             let item = gio::MenuItem::new(Some(&label), None);
             item.set_action_and_target_value(Some(OPEN), Some(&uri.to_variant()));
-            menu.append_item(&item);
+            items.append_item(&item);
         }
-        if recent.is_empty() {
-            // With an action the window lacks, it cannot be chosen.
-            menu.append(Some("No Recent Items"), Some("win.nothing"));
-        }
+        menu.append_section(None, &items);
+        let clearing = gio::Menu::new();
+        clearing.append(Some("_Clear Recents"), Some(CLEAR));
+        menu.append_section(None, &clearing);
     });
     menu
 }
