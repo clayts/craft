@@ -1,9 +1,9 @@
 //! The sidebar's page for git: the branch checked out, to switch from,
-//! fetching, pulling and pushing, buttons to stage every change, unstage
-//! it, or discard it, once asked, what has changed, by path, with how many
+//! fetching, pulling and pushing, a button to commit what is staged,
+//! asking for a message, buttons to stage every change, unstage it, or
+//! discard it, once asked, and what has changed, by path, with how many
 //! characters, faded while not staged, to look at, or from its menu to
-//! stage, unstage, discard, once asked, or go to, and, while anything is
-//! staged, a button to commit it, asking for a message.
+//! stage, unstage, discard, once asked, or go to.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -116,10 +116,10 @@ struct Inner {
     /// The message to commit with, as last written, kept until committed
     /// with.
     draft: RefCell<Draft>,
-    /// The buttons to stage every change and to discard every change, and
-    /// the one to commit, each shown only while something has changed.
+    /// The button to commit, and the buttons to stage, unstage and discard
+    /// every change, shown only while something has changed or a merge is
+    /// under way.
     bulk: gtk::Box,
-    foot: gtk::Box,
     /// The button to commit what is staged.
     commit: gtk::Button,
     /// The branch checked out, on the button for switching.
@@ -182,8 +182,7 @@ impl Default for Git {
         let rows = gio::ListStore::new::<glib::BoxedAnyObject>();
         let changes = changes_page(&rows);
 
-        let bulk = bulk();
-        let (foot, commit) = foot();
+        let (bulk, commit) = bulk();
         changes.set_vexpand(true);
 
         let repository = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -191,7 +190,6 @@ impl Default for Git {
         repository.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
         repository.append(&bulk);
         repository.append(&changes);
-        repository.append(&foot);
 
         let widget = gtk::Stack::new();
         widget.add_named(&none, Some("none"));
@@ -211,7 +209,6 @@ impl Default for Git {
             changes,
             draft: RefCell::default(),
             bulk,
-            foot,
             commit,
             branch,
             behind,
@@ -466,10 +463,9 @@ impl Inner {
         let state = State::of(&self.status.borrow());
         let committed = self.status.borrow().commit.is_some();
         self.commit.set_label(state.commit_label());
-        let changed = repository && (state.staged || state.unstaged || state.conflicted);
-        self.bulk.set_visible(changed);
-        self.foot
-            .set_visible(repository && (state.staged || state.merging));
+        let changed = state.staged || state.unstaged || state.conflicted;
+        self.bulk
+            .set_visible(repository && (changed || state.merging));
         for name in self.actions.list_actions() {
             let enabled = match name.as_str() {
                 "init" => !repository,
@@ -1141,9 +1137,18 @@ fn changes_page(rows: &gio::ListStore) -> gtk::Stack {
     changes
 }
 
-/// The buttons to stage every change, to unstage every change, and to
-/// discard every change, in red, side by side.
-fn bulk() -> gtk::Box {
+/// The button to commit what is staged, in the accent colour, then the
+/// buttons to stage every change, to unstage every change, and to discard
+/// every change, in red, side by side. Returns them, and the button to
+/// commit.
+fn bulk() -> (gtk::Box, gtk::Button) {
+    let commit = gtk::Button::builder()
+        .label("_Commit")
+        .use_underline(true)
+        .hexpand(true)
+        .action_name("git.commit")
+        .css_classes(["suggested-action"])
+        .build();
     let button = |icon: &str, tooltip: &str, action: &str| {
         gtk::Button::builder()
             .icon_name(icon)
@@ -1157,38 +1162,17 @@ fn bulk() -> gtk::Box {
     discard.add_css_class("destructive-action");
     let bulk = gtk::Box::builder()
         .spacing(6)
-        .homogeneous(true)
         .margin_top(6)
         .margin_bottom(6)
         .margin_start(6)
         .margin_end(6)
         .visible(false)
         .build();
+    bulk.append(&commit);
     bulk.append(&stage);
     bulk.append(&unstage);
     bulk.append(&discard);
-    bulk
-}
-
-/// The foot of the page: the button to commit what is staged. Returns it
-/// and the button.
-fn foot() -> (gtk::Box, gtk::Button) {
-    let commit = gtk::Button::builder()
-        .label("_Commit")
-        .use_underline(true)
-        .action_name("git.commit")
-        .css_classes(["suggested-action"])
-        .build();
-    let foot = gtk::Box::builder()
-        .orientation(gtk::Orientation::Vertical)
-        .margin_top(6)
-        .margin_bottom(6)
-        .margin_start(6)
-        .margin_end(6)
-        .visible(false)
-        .build();
-    foot.append(&commit);
-    (foot, commit)
+    (bulk, commit)
 }
 
 /// A message to commit with, as written: its subject, and its description.
