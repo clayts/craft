@@ -100,9 +100,8 @@ Shortcuts that no menu shows:
 
 Craft highlights every language GtkSourceView knows. For those below, it runs
 the language's server, the first of those listed that it finds, and beside it
-the language's linters, where they are found, each of them in nixpkgs. Each
-language's identifier, by which the configuration names it, is in
-[`src/lsp/mod.rs`](src/lsp/mod.rs).
+the language's linters, where they are found. Each language's identifier, by
+which the configuration names it, is in [`src/lsp/mod.rs`](src/lsp/mod.rs).
 
 | Language                          | Server                                                  | Linters                           |
 | --------------------------------- | ------------------------------------------------------- | --------------------------------- |
@@ -126,7 +125,7 @@ language's identifier, by which the configuration names it, is in
 | YAML                              | yaml-language-server                                    |                                   |
 | Java                              | Eclipse JDT LS                                          |                                   |
 | C#                                | OmniSharp or csharp-ls                                  |                                   |
-| Kotlin                            | kotlin-language-server                                  |                                   |
+| Kotlin                            | kotlin-lsp or kotlin-language-server                    |                                   |
 | Swift                             | SourceKit-LSP                                           |                                   |
 | PHP                               | Phpactor or Intelephense                                |                                   |
 | Haskell, Literate Haskell         | haskell-language-server                                 |                                   |
@@ -138,32 +137,42 @@ language's identifier, by which the configuration names it, is in
 | LaTeX, BibTeX                     | TexLab                                                  |                                   |
 | XML, XSLT, DTD, DocBook, Mallard  | LemMinX                                                 |                                   |
 | Vala                              | vala-language-server                                    |                                   |
+| Ada                               | ada_language_server                                     |                                   |
 | Astro                             | astro-ls                                                |                                   |
 | Makefile, Automake, M4            | autotools-language-server                               |                                   |
 | AWK                               | awk-language-server                                     |                                   |
 | Blueprint                         | blueprint-compiler                                      |                                   |
 | D                                 | serve-d                                                 |                                   |
+| Django templates                  | djlsp                                                   |                                   |
 | Elixir                            | Expert or ElixirLS                                      |                                   |
 | Erlang                            | ELP                                                     |                                   |
 | F#                                | FsAutoComplete                                          |                                   |
 | Fish                              | fish-lsp                                                |                                   |
+| Forth                             | forth-lsp                                               |                                   |
 | Fortran                           | fortls                                                  |                                   |
 | Graphviz                          | dot-language-server                                     |                                   |
 | GLSL                              | glsl_analyzer or glslls                                 |                                   |
 | Groovy, Gradle                    | groovy-language-server                                  |                                   |
+| Julia                             | LanguageServer.jl                                       |                                   |
 | Lean                              | Lake or Lean's                                          |                                   |
 | MATLAB                            | matlab-language-server                                  |                                   |
+| Pascal                            | pasls                                                   |                                   |
 | Perl                              | Perl Navigator                                          |                                   |
+| Prolog                            | SWI-Prolog's lsp_server                                 |                                   |
 | Protocol Buffers                  | protols or Buf                                          |                                   |
+| Puppet                            | puppet-languageserver                                   |                                   |
 | R                                 | the languageserver package                              |                                   |
+| reStructuredText                  | Esbonio                                                 |                                   |
+| RPM spec                          | rpm_lsp_server                                          |                                   |
 | Scala                             | Metals                                                  |                                   |
-| Solidity                          | vscode-solidity-server or solc                          |                                   |
+| Solidity                          | the Nomic Foundation's, vscode-solidity-server or solc  |                                   |
 | SQL                               | sqls                                                    |                                   |
 | Standard ML                       | Millet                                                  |                                   |
 | Verilog, SystemVerilog            | Verible or svls                                         |                                   |
 | VHDL                              | vhdl_ls                                                 |                                   |
 | Tcl                               | tclsp                                                   |                                   |
-| YARA                              | YARA-X                                                  |                                   |
+| Twig                              | Twiggy                                                  |                                   |
+| YARA                              | YARA-X or yls                                           |                                   |
 
 What a file's servers find wrong is underlined, whether they publish it or give
 it on request, with their fixes among the code actions. Where underlines
@@ -194,6 +203,8 @@ optional:
   "margin": 100,
   "format_on_save": false,
   "signature_help": false,
+  "indent": 4,
+  "indents": { "makefile": "tabs", "yaml": 2 },
   "servers": {
     "python": ["pylsp"],
     "c": ["clangd", "--background-index"],
@@ -246,6 +257,12 @@ optional:
   formats, format it as it is saved.
 - `signature_help`, on unless `false`, shows what a call takes as you type its
   arguments.
+- `indent` is how the Tab key indents, and how servers are asked to format:
+  `"tabs"`, the default, for tabs, shown four columns wide, or a number of
+  spaces. Servers that read their own configuration, such as Ruff, Biome,
+  rustfmt or gofmt, format as it says instead.
+- `indents` gives languages, by their identifiers or GtkSourceView's, an
+  `indent` of their own.
 - `servers` gives a language, by its identifier or GtkSourceView's, the command
   line of its server, or `null` for none. Languages given the same command line
   share a server.

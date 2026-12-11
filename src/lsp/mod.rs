@@ -213,7 +213,10 @@ const KNOWN: &[Server] = &[
         &[&["OmniSharp", "--languageserver"], &["csharp-ls"]],
         &[("c-sharp", "csharp")],
     ),
-    known(&[&["kotlin-language-server"]], &[("kotlin", "kotlin")]),
+    known(
+        &[&["kotlin-lsp", "--stdio"], &["kotlin-language-server"]],
+        &[("kotlin", "kotlin")],
+    ),
     known(&[&["sourcekit-lsp"]], &[("swift", "swift")]),
     known(
         &[&["ruby-lsp"], &["solargraph", "stdio"]],
@@ -265,6 +268,7 @@ const KNOWN: &[Server] = &[
         ],
     ),
     known(&[&["vala-language-server"]], &[("vala", "vala")]),
+    known(&[&["ada_language_server"]], &[("ada", "ada")]),
     known(&[&["astro-ls", "--stdio"]], &[("astro", "astro")]),
     known(
         &[&["autotools-language-server"]],
@@ -280,6 +284,7 @@ const KNOWN: &[Server] = &[
         &[("blueprint", "blueprint")],
     ),
     known(&[&["serve-d"]], &[("d", "d")]),
+    known(&[&["djlsp"]], &[("dtl", "htmldjango")]),
     known(
         &[&["expert", "--stdio"], &["elixir-ls"]],
         &[("elixir", "elixir")],
@@ -287,6 +292,10 @@ const KNOWN: &[Server] = &[
     known(&[&["elp", "server"]], &[("erlang", "erlang")]),
     known(&[&["fsautocomplete"]], &[("fsharp", "fsharp")]),
     known(&[&["fish-lsp", "start"]], &[("fish", "fish")]),
+    known(
+        &[&["forth-lsp"]],
+        &[("forth", "forth"), ("ansforth94", "forth")],
+    ),
     known(&[&["fortls"]], &[("fortran", "fortran")]),
     known(&[&["dot-language-server", "--stdio"]], &[("dot", "dot")]),
     known(
@@ -298,6 +307,17 @@ const KNOWN: &[Server] = &[
         &[("groovy", "groovy"), ("gradle", "groovy")],
     ),
     known(
+        &[&[
+            "julia",
+            "--startup-file=no",
+            "--history-file=no",
+            "--quiet",
+            "-e",
+            "using LanguageServer; runserver()",
+        ]],
+        &[("julia", "julia")],
+    ),
+    known(
         &[&["lake", "serve"], &["lean", "--server"]],
         &[("lean", "lean")],
     ),
@@ -305,18 +325,43 @@ const KNOWN: &[Server] = &[
         &[&["matlab-language-server", "--stdio"]],
         &[("matlab", "matlab")],
     ),
+    known(&[&["pasls"]], &[("pascal", "pascal")]),
     known(&[&["perlnavigator", "--stdio"]], &[("perl", "perl")]),
+    known(
+        &[&[
+            "swipl",
+            "-g",
+            "use_module(library(lsp_server)).",
+            "-g",
+            "lsp_server:main",
+            "-t",
+            "halt",
+            "--",
+            "stdio",
+        ]],
+        &[("prolog", "prolog")],
+    ),
     known(
         &[&["protols"], &["buf", "lsp", "serve"]],
         &[("proto", "proto")],
     ),
     known(
+        &[&["puppet-languageserver", "--stdio"]],
+        &[("puppet", "puppet")],
+    ),
+    known(
         &[&["R", "--no-echo", "-e", "languageserver::run()"]],
         &[("r", "r")],
     ),
+    known(&[&["esbonio"]], &[("rst", "restructuredtext")]),
+    known(&[&["rpm_lsp_server", "--stdio"]], &[("rpmspec", "rpmspec")]),
     known(&[&["metals"]], &[("scala", "scala")]),
     known(
-        &[&["vscode-solidity-server", "--stdio"], &["solc", "--lsp"]],
+        &[
+            &["nomicfoundation-solidity-language-server", "--stdio"],
+            &["vscode-solidity-server", "--stdio"],
+            &["solc", "--lsp"],
+        ],
         &[("solidity", "solidity")],
     ),
     known(&[&["sqls"]], &[("sql", "sql")]),
@@ -327,7 +372,11 @@ const KNOWN: &[Server] = &[
     ),
     known(&[&["vhdl_ls"]], &[("vhdl", "vhdl")]),
     known(&[&["tclsp"]], &[("tcl", "tcl")]),
-    known(&[&["yr-ls"]], &[("yara", "yara")]),
+    known(
+        &[&["twiggy-language-server", "--stdio"]],
+        &[("twig", "twig")],
+    ),
+    known(&[&["yr-ls"], &["yls"]], &[("yara", "yara")]),
 ];
 
 /// The servers to run: those Craft knows of, but for the languages the
@@ -349,6 +398,14 @@ fn languages_of(id: &str) -> Vec<(&'static str, &'static str)> {
         }
     }
     languages
+}
+
+/// The LSP identifiers of the `GtkSourceView` language `id`, by which the
+/// configuration may name it too.
+pub fn ids(id: &str) -> impl Iterator<Item = &'static str> + use<'_> {
+    (languages_of(id).into_iter())
+        .filter(move |&(name, _)| name == id)
+        .map(|(_, known)| known)
 }
 
 /// A command line from the configuration, to last as long as Craft.
@@ -437,14 +494,15 @@ fn is_known(id: &str) -> bool {
         .any(|server| server.languages.iter().any(|&(_, known)| known == id))
 }
 
-/// What is wrong with the servers and themes the configuration gives for
+/// What is wrong with the servers, themes and indents the configuration gives for
 /// languages: languages that there are none of.
 pub fn config_errors() -> impl Iterator<Item = String> {
     let languages = sourceview::LanguageManager::default();
     let config = config::get();
     let ids = (config.servers.keys().map(|id| ("servers", id)))
         .chain(config.linters.keys().map(|id| ("linters", id)))
-        .chain(config.themes.keys().map(|id| ("themes", id)));
+        .chain(config.themes.keys().map(|id| ("themes", id)))
+        .chain(config.indents.keys().map(|id| ("indents", id)));
     ids.filter(move |(_, id)| !is_known(id) && languages.language(id).is_none())
         .map(|(setting, id)| format!("{setting}: there is no language “{id}”"))
 }

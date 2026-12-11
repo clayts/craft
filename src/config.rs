@@ -57,6 +57,13 @@ pub struct Config {
     /// Whether typing a call shows the signature of what is called.
     #[serde(default = "yes")]
     pub signature_help: bool,
+    /// How the Tab key indents, and how servers are asked to format.
+    #[serde(default)]
+    pub indent: Indent,
+    /// How to indent in languages, by their LSP or `GtkSourceView`
+    /// identifiers, in place of `indent`.
+    #[serde(default)]
+    pub indents: BTreeMap<String, Indent>,
     /// The colour scheme, by its `GtkSourceView` identifier: one whose
     /// light and dark variants follow the style, or one for each.
     pub scheme: Option<Shaded<String>>,
@@ -101,6 +108,57 @@ impl Config {
     pub fn settings(&self, program: &str) -> Option<&serde_json::Value> {
         let name = Path::new(program).file_name()?.to_str()?;
         self.settings.get(name)
+    }
+
+    /// How to indent in a file in `languages`, by identifiers that the
+    /// configuration may give indentation for, the first found winning.
+    pub fn indent<'a>(&self, languages: impl IntoIterator<Item = &'a str>) -> Indent {
+        (languages.into_iter())
+            .find_map(|language| self.indents.get(language).copied())
+            .unwrap_or(self.indent)
+    }
+}
+
+/// How to indent: with tabs, shown so many columns wide, or with spaces, so
+/// many for each level.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Indent {
+    #[default]
+    Tabs,
+    Spaces(u32),
+}
+
+impl Indent {
+    /// How many columns a level of indentation takes, as a tab is shown.
+    pub fn width(self) -> u32 {
+        match self {
+            Self::Tabs => TAB_WIDTH,
+            Self::Spaces(width) => width,
+        }
+    }
+}
+
+/// How many columns a tab takes.
+const TAB_WIDTH: u32 = 4;
+
+/// The most spaces a level of indentation can take.
+const MAX_INDENT: u32 = 16;
+
+impl<'de> Deserialize<'de> for Indent {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Given {
+            Word(String),
+            Spaces(u32),
+        }
+        match Given::deserialize(deserializer)? {
+            Given::Word(word) if word == "tabs" => Ok(Self::Tabs),
+            Given::Spaces(spaces) if (1..=MAX_INDENT).contains(&spaces) => Ok(Self::Spaces(spaces)),
+            _ => Err(de::Error::custom(format!(
+                "an indent is \"tabs\", or a number of spaces from 1 to {MAX_INDENT}"
+            ))),
+        }
     }
 }
 
@@ -234,8 +292,21 @@ fn read(path: &Path) -> Result<Config, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Color, Config, Shaded, color, section};
+    use super::{Color, Config, Indent, Shaded, color, section};
     use gtk::gdk;
+
+    #[test]
+    fn reads_indents() {
+        let config =
+            parse(r#"{ "indent": 4, "indents": { "makefile": "tabs", "yaml": 2 } }"#).unwrap();
+        assert_eq!(config.indent, Indent::Spaces(4));
+        assert_eq!(config.indent(["makefile"]), Indent::Tabs);
+        assert_eq!(config.indent(["yaml", "makefile"]), Indent::Spaces(2));
+        assert_eq!(config.indent(["rust"]), Indent::Spaces(4));
+        assert_eq!(Indent::Tabs.width(), 4);
+        assert!(parse(r#"{ "indent": "spaces" }"#).is_err());
+        assert!(parse(r#"{ "indent": 0 }"#).is_err());
+    }
 
     fn parse(json: &str) -> Result<Config, String> {
         serde_json::from_str(json).map_err(|err| err.to_string())
@@ -244,6 +315,7 @@ mod tests {
     #[test]
     fn everything_is_optional() {
         let config = parse("{}").unwrap();
+        assert_eq!(config.indent, Indent::Tabs);
         assert_eq!(config.dark, None);
         assert!(config.theme.is_none());
         assert!(config.themes.is_empty());

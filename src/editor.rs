@@ -161,7 +161,6 @@ mod imp {
             view.set_auto_indent(true);
             view.set_smart_backspace(true);
             view.set_smart_home_end(sourceview::SmartHomeEndType::Before);
-            view.set_tab_width(4);
             // A line at the configuration's margin, its width of text, if it
             // gives one, shading the text beyond, in the scheme's colours.
             if let Some(width) = crate::config::get().margin {
@@ -526,8 +525,8 @@ impl Editor {
         !self.is_modified() && !self.imp().saved.get()
     }
 
-    /// Sets the language, and with it whether Tab inserts a tab, as the
-    /// file's name and the start of the text suggest.
+    /// Sets the language, as the file's name and the start of the text
+    /// suggest, and with it how Tab indents, as the configuration has it.
     fn update_language(&self) {
         let imp = self.imp();
         let buffer = &imp.buffer;
@@ -540,9 +539,17 @@ impl Editor {
         let language = guess_language(name.as_deref(), &text);
         buffer.set_language(language.as_ref());
         let id = language.as_ref().map(sourceview::Language::id);
-        // Languages whose syntax or universal convention is tab indentation.
-        let tabs = matches!(id.as_deref(), Some("go" | "makefile"));
-        imp.view.set_insert_spaces_instead_of_tabs(!tabs);
+        // As the configuration has it for the language, by GtkSourceView's
+        // identifier, then by servers'.
+        let ids = id.as_deref().map(|id| {
+            let mut ids = vec![id];
+            ids.extend(crate::lsp::ids(id).map(|known| -> &str { known }));
+            ids
+        });
+        let indent = crate::config::get().indent(ids.into_iter().flatten());
+        imp.view.set_tab_width(indent.width());
+        imp.view
+            .set_insert_spaces_instead_of_tabs(matches!(indent, crate::config::Indent::Spaces(_)));
     }
 
     /// The spellchecker, while it is on.
