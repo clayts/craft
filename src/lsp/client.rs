@@ -30,17 +30,18 @@ use lsp_types::{
     DiagnosticClientCapabilities, DiagnosticWorkspaceClientCapabilities,
     DynamicRegistrationClientCapabilities, FileOperationPatternKind,
     FileOperationRegistrationOptions, GeneralClientCapabilities, GotoCapability,
-    HoverClientCapabilities, InitializeParams, MarkupKind, MessageType, NumberOrString,
-    ParameterInformationSettings, PositionEncodingKind, ProgressParams, ProgressParamsValue,
-    PublishDiagnosticsClientCapabilities, PublishDiagnosticsParams, RegistrationParams,
-    RenameClientCapabilities, ResourceOperationKind, SelectionRangeClientCapabilities,
-    SemanticTokenModifier, SemanticTokenType, SemanticTokensClientCapabilities,
-    SemanticTokensClientCapabilitiesRequests, SemanticTokensFullOptions,
-    SemanticTokensWorkspaceClientCapabilities, ServerCapabilities, ShowMessageParams,
-    SignatureHelpClientCapabilities, SignatureInformationSettings, TextDocumentClientCapabilities,
-    TextDocumentSyncClientCapabilities, TokenFormat, UnregistrationParams, Uri,
-    WindowClientCapabilities, WorkDoneProgress, WorkspaceClientCapabilities, WorkspaceEdit,
-    WorkspaceEditClientCapabilities, WorkspaceFileOperationsClientCapabilities, WorkspaceFolder,
+    HoverClientCapabilities, InitializeParams, LinkedEditingRangeClientCapabilities, MarkupKind,
+    MessageType, NumberOrString, ParameterInformationSettings, PositionEncodingKind,
+    ProgressParams, ProgressParamsValue, PublishDiagnosticsClientCapabilities,
+    PublishDiagnosticsParams, RegistrationParams, RenameClientCapabilities, ResourceOperationKind,
+    SelectionRangeClientCapabilities, SemanticTokenModifier, SemanticTokenType,
+    SemanticTokensClientCapabilities, SemanticTokensClientCapabilitiesRequests,
+    SemanticTokensFullOptions, SemanticTokensWorkspaceClientCapabilities, ServerCapabilities,
+    ShowMessageParams, SignatureHelpClientCapabilities, SignatureInformationSettings,
+    TextDocumentClientCapabilities, TextDocumentSyncClientCapabilities, TokenFormat,
+    UnregistrationParams, Uri, WindowClientCapabilities, WorkDoneProgress,
+    WorkspaceClientCapabilities, WorkspaceEdit, WorkspaceEditClientCapabilities,
+    WorkspaceFileOperationsClientCapabilities, WorkspaceFolder,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -1124,6 +1125,9 @@ impl Registration {
             request::SelectionRangeRequest::METHOD => {
                 set(&mut capabilities.selection_range_provider, options);
             }
+            request::LinkedEditingRange::METHOD => {
+                set(&mut capabilities.linked_editing_range_provider, options);
+            }
             request::GotoTypeDefinition::METHOD => {
                 set(&mut capabilities.type_definition_provider, options);
             }
@@ -1410,6 +1414,9 @@ fn text_document_capabilities() -> TextDocumentClientCapabilities {
             dynamic_registration: dynamic,
         }),
         selection_range: Some(SelectionRangeClientCapabilities {
+            dynamic_registration: dynamic,
+        }),
+        linked_editing_range: Some(LinkedEditingRangeClientCapabilities {
             dynamic_registration: dynamic,
         }),
         rename: Some(RenameClientCapabilities {

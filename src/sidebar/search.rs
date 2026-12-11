@@ -84,9 +84,11 @@ mod imp {
         pub(super) settling: Timer,
         /// What the places listed in place of matches are of, if any are.
         pub(super) places: RefCell<Option<Places>>,
-        /// Whether the field is being given the name of what the places are
-        /// of, which empties it first.
-        pub(super) naming: Cell<bool>,
+        /// In place of the fields while places are listed: the name of what
+        /// they are of, where that is, and a button to close them.
+        pub(super) heading: gtk::Box,
+        pub(super) subject: gtk::Label,
+        pub(super) whence: gtk::Label,
         /// Looks up the places.
         pub(super) lookup: Latest,
         /// Whether that is under way.
@@ -212,7 +214,7 @@ impl Search {
     pub fn open(&self, whole: bool, replacing: bool) {
         let imp = self.imp();
         // Finding text, rather than places.
-        self.drop_places(true);
+        self.drop_places();
         self.reveal();
         self.freshen();
         let editor = imp.editor.borrow().clone();
@@ -333,6 +335,7 @@ impl Search {
             .margin_end(6)
             .margin_bottom(6)
             .build();
+        fields.append(&self.heading());
         fields.append(entry);
         fields.append(replacing);
         fields.append(options);
@@ -345,6 +348,41 @@ impl Search {
         // listed. In the editor, it is the editor's, to dismiss
         // completions and the like.
         self.add_controller(shortcut(self, "Escape", Self::close));
+    }
+
+    /// What shows in place of the fields while places are listed: the name
+    /// of what they are of, where that is, and a button to close them.
+    fn heading(&self) -> gtk::Box {
+        let imp = self.imp();
+        imp.subject.set_xalign(0.0);
+        imp.subject.set_ellipsize(pango::EllipsizeMode::End);
+        imp.subject.add_css_class("heading");
+        imp.whence.set_xalign(0.0);
+        imp.whence.set_ellipsize(pango::EllipsizeMode::Start);
+        for class in ["caption", "dim-label", "numeric"] {
+            imp.whence.add_css_class(class);
+        }
+        let labels = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .hexpand(true)
+            .valign(gtk::Align::Center)
+            .margin_start(8)
+            .build();
+        labels.append(&imp.subject);
+        labels.append(&imp.whence);
+        let close = gtk::Button::builder()
+            .icon_name("window-close-symbolic")
+            .tooltip_text("Close")
+            .valign(gtk::Align::Center)
+            .css_classes(["flat", "circular"])
+            .build();
+        close.connect_clicked(calls(self, Self::close));
+        let heading = &imp.heading;
+        heading.set_spacing(6);
+        heading.set_visible(false);
+        heading.append(&labels);
+        heading.append(&close);
+        heading.clone()
     }
 
     /// The list of matches, which shows a match on clicking it.
@@ -435,7 +473,7 @@ impl Search {
     fn close(&self) {
         let imp = self.imp();
         if self.has_places() {
-            self.drop_places(true);
+            self.drop_places();
             return;
         }
         let editor = imp.editor.borrow().clone();
@@ -470,15 +508,6 @@ impl Search {
     /// each letter typed narrows the match selected.
     fn search_changed(&self) {
         let imp = self.imp();
-        // Typing something else finds that, in place of the places, but not
-        // the field's being emptied on the way to showing their name.
-        if imp.naming.get() {
-            return;
-        }
-        let name = (imp.places.borrow().as_ref()).map(|places| places.name.clone());
-        if name.is_some_and(|name| imp.entry.text() != name) {
-            self.drop_places(false);
-        }
         if !self.update() {
             return;
         }

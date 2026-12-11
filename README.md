@@ -189,11 +189,13 @@ found. rust-analyzer runs clippy where its settings say to, as `settings` in
 the configuration shows.
 
 Where a file's servers do so, the menu goes to a definition, or to that of a
-type, finds references and implementations, every one, listed in the find page
-until something else is typed there, renames, and formats the file, or only
-what is selected. As the cursor rests on a name, its other uses in the file are
-shaded, and growing the selection takes in the syntax around it, a step at a
-time, which shrinking it undoes. Moving or renaming a file or folder, from its
+type, finds references, but for the declaration, and implementations, every
+one, listed in the find page until closed, renames, and formats the file, or
+only what is selected. As the cursor rests on a name, its other uses in the
+file are shaded, and growing the selection takes in the syntax around it, a
+step at a time, which shrinking it undoes. What is typed in a name that the
+server links to others, such as an HTML element's in its opening and closing
+tags, is typed in them too. Moving or renaming a file or folder, from its
 menu in the file tree, has the servers update what refers to it, such as
 imports, where one running would and the dialog is left ticked to, leaving the
 files they change unsaved.

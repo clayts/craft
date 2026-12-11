@@ -4,6 +4,7 @@
 pub mod code_actions;
 pub mod comment;
 pub mod hover;
+pub mod linked;
 pub mod selection;
 pub mod signature;
 pub mod uses;
@@ -211,6 +212,7 @@ mod imp {
             obj.set_child(Some(&column));
             crate::editor::signature::attach(&obj);
             crate::editor::uses::attach(&obj);
+            crate::editor::linked::attach(&obj);
             // Once the view is in its scrolled window, whose scrolling the
             // hover watches.
             Hover::new(&obj);

@@ -13,8 +13,9 @@ use lsp_types::notification::{
 };
 use lsp_types::request::{
     Completion, DocumentHighlightRequest, Formatting, GotoDefinition, GotoImplementation,
-    GotoTypeDefinition, HoverRequest, PrepareRenameRequest, RangeFormatting, References, Rename,
-    Request, ResolveCompletionItem, SelectionRangeRequest, SignatureHelpRequest,
+    GotoTypeDefinition, HoverRequest, LinkedEditingRange, PrepareRenameRequest, RangeFormatting,
+    References, Rename, Request, ResolveCompletionItem, SelectionRangeRequest,
+    SignatureHelpRequest,
 };
 use lsp_types::{
     CodeActionProviderCapability, CompletionContext, CompletionItem, CompletionParams,
@@ -22,7 +23,8 @@ use lsp_types::{
     DidCloseTextDocumentParams, DidOpenTextDocumentParams, DidSaveTextDocumentParams,
     DocumentFormattingParams, DocumentHighlightParams, DocumentRangeFormattingParams,
     FormattingOptions, GotoDefinitionParams, GotoDefinitionResponse, HoverContents, HoverParams,
-    HoverProviderCapability, ImplementationProviderCapability, Location, MarkedString,
+    HoverProviderCapability, ImplementationProviderCapability, LinkedEditingRangeParams,
+    LinkedEditingRangeServerCapabilities, LinkedEditingRanges, Location, MarkedString,
     MarkupContent, MarkupKind, OneOf, PartialResultParams, Position, PrepareRenameResponse, Range,
     ReferenceContext, ReferenceParams, RenameParams, SelectionRange, SelectionRangeParams,
     SelectionRangeProviderCapability, ServerCapabilities, SignatureHelp, SignatureHelpContext,
@@ -868,6 +870,27 @@ impl Document {
         }
     }
 
+    /// The ranges that are edited together with the one at `iter`, such as
+    /// an HTML element's opening and closing tags' names, that one among
+    /// them, and what their text must match, as the server says, or `None`
+    /// if there are none there or it cannot say.
+    pub fn linked_ranges(
+        &self,
+        iter: &gtk::TextIter,
+    ) -> impl Future<Output = Option<LinkedEditingRanges>> + use<> {
+        let request = self.position_request(iter, links);
+        async move {
+            let (client, params) = request?;
+            (client.ask::<LinkedEditingRange>(LinkedEditingRangeParams {
+                text_document_position_params: params,
+                work_done_progress_params: WorkDoneProgressParams::default(),
+            }))
+            .await
+            .ok()
+            .flatten()
+        }
+    }
+
     /// `markdown` as Pango markup, in the parts between its rules, its code
     /// highlighted as the file is, or as the language its blocks name.
     pub(super) fn markdown(&self, markdown: &str) -> Vec<String> {
@@ -968,7 +991,7 @@ impl Document {
                 .request::<References>(ReferenceParams {
                     text_document_position: params,
                     context: ReferenceContext {
-                        include_declaration: true,
+                        include_declaration: false,
                     },
                     work_done_progress_params: WorkDoneProgressParams::default(),
                     partial_result_params: PartialResultParams::default(),
@@ -1115,6 +1138,12 @@ impl Document {
     /// [`selection_ranges`](Self::selection_ranges).
     pub fn selects(&self) -> bool {
         self.takes(selects)
+    }
+
+    /// Whether the server says what ranges are edited together, with
+    /// [`linked_ranges`](Self::linked_ranges).
+    pub fn links(&self) -> bool {
+        self.takes(links)
     }
 
     /// Whether the server finds where things are defined, with
@@ -1357,6 +1386,14 @@ fn implements(capabilities: &ServerCapabilities) -> bool {
 }
 
 /// Whether a server says what makes sense to select.
+/// Whether a server says what ranges are edited together.
+fn links(capabilities: &ServerCapabilities) -> bool {
+    !matches!(
+        capabilities.linked_editing_range_provider,
+        None | Some(LinkedEditingRangeServerCapabilities::Simple(false))
+    )
+}
+
 fn selects(capabilities: &ServerCapabilities) -> bool {
     !matches!(
         capabilities.selection_range_provider,
