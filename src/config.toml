@@ -145,6 +145,14 @@ zig = [["zls"]]
 # after its program.
 [settings]
 # rust-analyzer.rust-analyzer.check.command = "clippy"
+# nil formats only if given a formatter: nixfmt, as nixd uses unless told
+# otherwise.
+nil.nil.formatting.command = ["nixfmt"]
+# The YAML server formats only if told to.
+yaml-language-server.yaml.format.enable = true
+# The Haskell server picks things out only if told to, before 2.15.
+haskell-language-server-wrapper.haskell.plugin.semanticTokens.globalOn = true
+haskell-language-server.haskell.plugin.semanticTokens.globalOn = true
 
 # What each server is told as it starts, its initialization options, as its
 # documentation gives them, in a table named after its program.
@@ -153,6 +161,12 @@ zig = [["zls"]]
 vscode-html-language-server = { provideFormatter = true }
 vscode-css-language-server = { provideFormatter = true }
 vscode-json-language-server = { provideFormatter = true }
+# gopls picks things out only if told to as it starts, in releases to date.
+gopls = { semanticTokens = true }
+# neocmakelsp picks things out only if told to as it starts.
+neocmakelsp = { semantic_token = true }
+# Solargraph formats, with RuboCop, only if told to as it starts.
+solargraph = { formatting = true }
 
 # How what servers pick out looks. A selector is a token type, or * for any,
 # then any modifiers, each after a dot; several, separated by commas, share a

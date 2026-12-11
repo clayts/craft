@@ -531,9 +531,42 @@ mod tests {
             (&true.into(), &1.into())
         );
         assert_eq!(config.initialization("taplo").unwrap()["x"], 1);
-        assert!(config.initialization("gopls").is_none());
+        assert!(config.initialization("pylsp").is_none());
         let html = &config.settings("vscode-html-language-server").unwrap()["html"];
         assert_eq!(html["format"]["wrapLineLength"], 100);
+    }
+
+    #[test]
+    fn servers_format_and_pick_things_out() {
+        let config = parse("settings.nil.nil.formatting.command = [\"alejandra\"]").unwrap();
+        let settings = |program| config.settings(program).unwrap();
+        // One given in place of a default's formatter.
+        assert_eq!(
+            settings("nil")["nil"]["formatting"]["command"],
+            serde_json::json!(["alejandra"])
+        );
+        assert_eq!(
+            settings("yaml-language-server")["yaml"]["format"]["enable"],
+            true
+        );
+        for program in [
+            "haskell-language-server-wrapper",
+            "/bin/haskell-language-server",
+        ] {
+            assert_eq!(
+                settings(program)["haskell"]["plugin"]["semanticTokens"]["globalOn"],
+                true
+            );
+        }
+        let initialization = |program| config.initialization(program).unwrap();
+        assert_eq!(initialization("gopls")["semanticTokens"], true);
+        assert_eq!(initialization("neocmakelsp")["semantic_token"], true);
+        assert_eq!(initialization("solargraph")["formatting"], true);
+        let defaults = parse("").unwrap();
+        assert_eq!(
+            defaults.settings("nil").unwrap()["nil"]["formatting"]["command"],
+            serde_json::json!(["nixfmt"])
+        );
     }
 
     #[test]
