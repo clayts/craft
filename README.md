@@ -99,7 +99,7 @@ Shortcuts that no menu shows:
 ## Languages
 
 Craft highlights every language GtkSourceView knows. For those below, it runs
-the language's servers, as [`src/config.json`](src/config.json) gives them
+the language's servers, as [`src/config.toml`](src/config.toml) gives them
 and the configuration may change: those after a semicolon beside the first,
 and of a list such as "nixd or nil", the first found. The last column says
 what a server runs itself, where it is installed.
@@ -191,43 +191,44 @@ settings say to, as `settings` in the configuration shows.
 ## Configuration
 
 Every setting, its default and what it does is in
-[`src/config.json`](src/config.json). Craft reads `~/.config/craft/config.json`
-over it as it starts, or `config.json` in `$XDG_CONFIG_HOME/craft` where that
-is set. Both are JSON with `//` and `/* */` comments. A setting given replaces
-the default, but for those that list things by name, `indents`, `servers`,
-`settings`, `themes`, `underlines` and `colors`, where each thing given
-replaces that one alone, the rest staying as they are. A setting Craft does not
-know is an error. If the file cannot be read or used, Craft starts with the
-defaults, and the first window says what is wrong with it, and where, as it
-does of a setting that cannot be used, such as a language there is none of:
+[`src/config.toml`](src/config.toml). Craft reads `~/.config/craft/config.toml`
+over it as it starts, or `config.toml` in `$XDG_CONFIG_HOME/craft` where that
+is set. A setting given replaces the default, but for the tables that list
+things by name, `indents`, `servers`, `settings`, `themes`, `underlines` and
+`colors`, where each thing given replaces that one alone, the rest staying as
+they are. A setting Craft does not know is an error. If the file cannot be read
+or used, Craft starts with the defaults, and the first window says what is
+wrong with it, and where, as it does of a setting that cannot be used, such as
+a language there is none of. A `config.json` from before Craft read TOML is
+pointed out, but not read.
 
-```jsonc
-{
-  "dark": true,
-  "scheme": { "light": "kate", "dark": "oblivion" },
-  "line_numbers": true,
-  "margin": 100,
-  "indent": 4,
-  "indents": { "makefile": "tabs", "yaml": 2 },
-  "servers": {
-    // pylsp, then Ruff, which formats.
-    "python": [["pylsp"], ["ruff", "server"]],
-    // The first of these found.
-    "c": [[["clangd", "--background-index"], ["ccls"]]],
-    "markdown": []
-  },
-  "settings": {
-    "rust-analyzer": { "rust-analyzer": { "check": { "command": "clippy" } } }
-  },
-  "themes": {
-    "rust": { "function": { "light": "#c64600", "dark": "#ffa348" } }
-  },
-  "underlines": { "warning": { "light": "#c64600", "dark": "#f8e45c" } }
-}
+```toml
+dark = true
+scheme = { light = "kate", dark = "oblivion" }
+line_numbers = true
+margin = 100
+indent = 4
+indents = { makefile = "tabs", yaml = 2 }
+
+[servers]
+# pylsp, then Ruff, which formats.
+python = [["pylsp"], ["ruff", "server"]]
+# The first of these found.
+c = [[["clangd", "--background-index"], ["ccls"]]]
+markdown = []
+
+[settings]
+rust-analyzer.rust-analyzer.check.command = "clippy"
+
+[themes.rust]
+function = { light = "#c64600", dark = "#ffa348" }
+
+[underlines]
+warning = { light = "#c64600", dark = "#f8e45c" }
 ```
 
 Languages are named by their LSP identifiers, as `servers` in
-[`src/config.json`](src/config.json) names them, or by GtkSourceView's, such as
+[`src/config.toml`](src/config.toml) names them, or by GtkSourceView's, such as
 `python3` or `chdr` for C headers, which go before LSP's: a server, theme or
 indent given for `chdr` is for C headers alone, one for `c` for C files and
 headers. Where both have themes, GtkSourceView's is over LSP's.

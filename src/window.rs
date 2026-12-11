@@ -141,7 +141,7 @@ mod imp {
             }
             obj.add_controller(captured);
             for error in crate::take_config_errors() {
-                obj.failed("config.json", &error);
+                obj.failed("config.toml", &error);
             }
             let notices = self.diagnostics.notices();
             notices.rows().connect_items_changed(glib::clone!(
@@ -1454,7 +1454,7 @@ fn shortcuts() -> impl Iterator<Item = (&'static str, &'static str)> {
 }
 
 /// The window's `wrap-lines` action, which turns the wrapping of long lines
-/// on or off in its editors, starting as `config.json` says.
+/// on or off in its editors, starting as `config.toml` says.
 fn wrap_lines(win: &Window) -> gio::SimpleAction {
     let action = gio::SimpleAction::new_stateful(
         "wrap-lines",

@@ -1,7 +1,6 @@
-//! Craft's configuration: its defaults, in `config.json` beside this file,
-//! with `config.json` in its configuration folder, normally
-//! `~/.config/craft/config.json`, over them, read as Craft starts. Both may
-//! have comments.
+//! Craft's configuration: its defaults, in `config.toml` beside this file,
+//! with `config.toml` in its configuration folder, normally
+//! `~/.config/craft/config.toml`, over them, read as Craft starts.
 
 use std::collections::BTreeMap;
 use std::io;
@@ -11,25 +10,25 @@ use std::sync::LazyLock;
 use gtk::{gdk, glib};
 use serde::Deserialize;
 use serde::de::{self, DeserializeOwned, Deserializer};
-use serde_json::{Map, Value};
+use toml::{Table, Value};
 
 /// Every setting's default.
-const DEFAULTS: &str = include_str!("config.json");
+const DEFAULTS: &str = include_str!("config.toml");
 
 /// The settings as Craft's defaults have them, as a configuration, and as
-/// JSON, for the configuration to be read over.
-static DEFAULT: LazyLock<(Config, Map<String, Value>)> = LazyLock::new(|| {
-    let json = object(DEFAULTS).expect("the defaults are an object");
-    let config = deserialize(&Value::Object(json.clone())).expect("the defaults are valid");
-    (config, json)
+/// they are written, for the configuration to be read over.
+static DEFAULT: LazyLock<(Config, Table)> = LazyLock::new(|| {
+    let table: Table = toml::from_str(DEFAULTS).expect("the defaults are TOML");
+    let config = deserialize(Value::Table(table.clone())).expect("the defaults are valid");
+    (config, table)
 });
 
-/// The configuration, and why `config.json` could not be used, if so.
+/// The configuration, and why `config.toml` could not be used, if so.
 static CURRENT: LazyLock<(Config, Option<String>)> = LazyLock::new(|| {
-    let path = glib::user_config_dir().join("craft").join("config.json");
-    match read(&path) {
+    let dir = glib::user_config_dir().join("craft");
+    match read(&dir.join("config.toml"), &dir.join("config.json")) {
         Ok(config) => (config, None),
-        Err(error) => (parse("{}").expect("the defaults are valid"), Some(error)),
+        Err(error) => (parse("").expect("the defaults are valid"), Some(error)),
     }
 });
 
@@ -42,7 +41,7 @@ pub fn defaults() -> &'static Config {
     &DEFAULT.0
 }
 
-/// Why `config.json` is not in use, if it could not be.
+/// Why `config.toml` is not in use, if it could not be.
 pub fn error() -> Option<&'static str> {
     CURRENT.1.as_deref()
 }
@@ -84,16 +83,16 @@ pub struct Config {
     /// Craft's.
     pub colors: Colors,
     /// The theme, to be read as one.
-    pub theme: Value,
+    pub theme: Table,
     /// Themes over the general one for languages, by their LSP or
     /// `GtkSourceView` identifiers, each to be read as one.
-    pub themes: BTreeMap<String, Value>,
+    pub themes: BTreeMap<String, Table>,
     /// Each language's servers, by its LSP or `GtkSourceView` identifier, in
     /// the order they are to be asked.
     pub servers: BTreeMap<String, Vec<Server>>,
     /// Each server's settings, as it documents them, by the name of its
     /// program.
-    pub settings: BTreeMap<String, Value>,
+    pub settings: BTreeMap<String, serde_json::Value>,
 }
 
 /// A language server: the command lines to run it with, the first found
@@ -297,24 +296,33 @@ pub fn section<'a>(
 }
 
 /// The configuration in the file at `path` over the defaults, the defaults
-/// if there is none, or else why it cannot be used.
-fn read(path: &Path) -> Result<Config, String> {
-    let json = match std::fs::read_to_string(path) {
-        Ok(json) => json,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => "{}".to_owned(),
+/// if there is none, or else why it cannot be used, as when there is only
+/// the file at `old`, from before Craft read TOML.
+fn read(path: &Path, old: &Path) -> Result<Config, String> {
+    let toml = match std::fs::read_to_string(path) {
+        Ok(toml) => toml,
+        Err(err) if err.kind() == io::ErrorKind::NotFound && old.exists() => {
+            return Err(format!(
+                "Could not use {}\nCraft reads its settings from {} instead, in TOML",
+                old.display(),
+                path.display()
+            ));
+        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => String::new(),
         Err(err) => return Err(format!("Could not read {}\n{err}", path.display())),
     };
-    parse(&json).map_err(|err| format!("Could not use {}\n{err}", path.display()))
+    parse(&toml).map_err(|err| format!("Could not use {}\n{err}", path.display()))
 }
 
-/// The configuration that `json` gives over the defaults: each of its
-/// settings in place of the default's, but for those that are objects, other
+/// The configuration that `toml` gives over the defaults: each of its
+/// settings in place of the default's, but for those that are tables, other
 /// than the theme, whose entries it gives in place of the default's each.
-fn parse(json: &str) -> Result<Config, String> {
+fn parse(toml: &str) -> Result<Config, String> {
+    let given: Table = toml::from_str(toml).map_err(|err| err.to_string())?;
     let mut settings = DEFAULT.1.clone();
-    for (key, value) in object(json)? {
+    for (key, value) in given {
         match (settings.get_mut(&key), value) {
-            (Some(Value::Object(entries)), Value::Object(given)) if key != "theme" => {
+            (Some(Value::Table(entries)), Value::Table(given)) if key != "theme" => {
                 entries.extend(given);
             }
             (_, value) => {
@@ -322,21 +330,12 @@ fn parse(json: &str) -> Result<Config, String> {
             }
         }
     }
-    deserialize(&Value::Object(settings))
+    deserialize(Value::Table(settings))
 }
 
-/// The object `json` gives, comments and all.
-fn object(json: &str) -> Result<Map<String, Value>, String> {
-    match serde_json::from_str(&uncommented(json)) {
-        Ok(Value::Object(object)) => Ok(object),
-        Ok(_) => Err("The settings are not an object, in braces".to_owned()),
-        Err(err) => Err(err.to_string()),
-    }
-}
-
-/// What `json` gives, or else what is wrong with it, and where.
-pub fn deserialize<T: DeserializeOwned>(json: &Value) -> Result<T, String> {
-    serde_path_to_error::deserialize(json).map_err(|err| {
+/// What `settings` give, or else what is wrong with them, and where.
+pub fn deserialize<T: DeserializeOwned>(settings: Value) -> Result<T, String> {
+    serde_path_to_error::deserialize(settings).map_err(|err| {
         let path = err.path().to_string();
         match path.as_str() {
             "." => err.into_inner().to_string(),
@@ -345,53 +344,9 @@ pub fn deserialize<T: DeserializeOwned>(json: &Value) -> Result<T, String> {
     })
 }
 
-/// `json` with its comments, `//` to the end of a line or between `/*` and
-/// `*/`, blanked, so that what is left keeps its lines and columns.
-fn uncommented(json: &str) -> String {
-    #[derive(Clone, Copy, PartialEq)]
-    enum In {
-        Code,
-        Text,
-        Escape,
-        Line,
-        Block,
-    }
-    let mut state = In::Code;
-    let mut out = String::with_capacity(json.len());
-    let mut chars = json.chars().peekable();
-    while let Some(c) = chars.next() {
-        let next = chars.peek().copied();
-        let (now, then) = match (state, c, next) {
-            (In::Code, '"', _) => (In::Code, In::Text),
-            (In::Code, '/', Some('/')) => (In::Line, In::Line),
-            (In::Code, '/', Some('*')) => {
-                chars.next();
-                out.push(' ');
-                (In::Block, In::Block)
-            }
-            (In::Text, '\\', _) => (In::Text, In::Escape),
-            (In::Text, '"', _) => (In::Text, In::Code),
-            (In::Escape, ..) => (In::Text, In::Text),
-            (In::Line, '\n', _) => (In::Code, In::Code),
-            (In::Block, '*', Some('/')) => {
-                chars.next();
-                out.push(' ');
-                (In::Block, In::Code)
-            }
-            (state, ..) => (state, state),
-        };
-        out.push(match now {
-            In::Line | In::Block if c != '\n' => ' ',
-            _ => c,
-        });
-        state = then;
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{Color, Indent, Server, Shaded, color, parse, section, uncommented};
+    use super::{Color, Indent, Server, Shaded, color, parse, section};
     use gtk::gdk;
 
     fn server(commands: &[&[&str]]) -> Server {
@@ -404,20 +359,25 @@ mod tests {
 
     #[test]
     fn reads_indents() {
-        let config =
-            parse(r#"{ "indent": 4, "indents": { "makefile": "tabs", "yaml": 2 } }"#).unwrap();
+        let config = parse(
+            r#"
+                indent = 4
+                indents = { makefile = "tabs", yaml = 2 }
+            "#,
+        )
+        .unwrap();
         assert_eq!(config.indent, Indent::Spaces(4));
         assert_eq!(config.indent(["makefile"]), Indent::Tabs);
         assert_eq!(config.indent(["yaml", "makefile"]), Indent::Spaces(2));
         assert_eq!(config.indent(["rust"]), Indent::Spaces(4));
         assert_eq!(Indent::Tabs.width(), 4);
-        assert!(parse(r#"{ "indent": "spaces" }"#).is_err());
-        assert!(parse(r#"{ "indent": 0 }"#).is_err());
+        assert!(parse(r#"indent = "spaces""#).is_err());
+        assert!(parse("indent = 0").is_err());
     }
 
     #[test]
     fn everything_is_optional() {
-        let config = parse("{}").unwrap();
+        let config = parse("").unwrap();
         assert_eq!(config.indent, Indent::Tabs);
         assert_eq!(config.dark, None);
         assert!(config.theme.get("*.mutable").is_some());
@@ -426,36 +386,31 @@ mod tests {
         assert!(config.settings.is_empty());
         assert_eq!(config.scheme, Shaded::One("Adwaita".to_owned()));
         assert_eq!(config.underlines.error, None);
+        assert_eq!(config.colors.hover, None);
         assert!(config.format_on_save);
         assert!(!config.wrap_lines);
         assert!(!config.line_numbers);
         assert!(config.cursor_position);
-        assert!(parse(r#"{ "line_numbers": true }"#).unwrap().line_numbers);
-        assert!(
-            !parse(r#"{ "cursor_position": false }"#)
-                .unwrap()
-                .cursor_position
-        );
         assert_eq!(config.margin, None);
-        assert!(parse(r#"{ "wrap_lines": true }"#).unwrap().wrap_lines);
-        assert!(
-            !parse(r#"{ "format_on_save": false }"#)
-                .unwrap()
-                .format_on_save
-        );
+        let config = parse(
+            "line_numbers = true\ncursor_position = false\nwrap_lines = true\nformat_on_save = false",
+        )
+        .unwrap();
+        assert!(config.line_numbers && config.wrap_lines);
+        assert!(!config.cursor_position && !config.format_on_save);
     }
 
     #[test]
     fn settings_are_found_by_program_and_section() {
         let config = parse(
-            r#"{
-                "settings": {
-                    "vscode-css-language-server": {
-                        "css": { "validate": false, "lint": { "zeroUnits": "warning" } }
-                    },
-                    "gopls": { "gopls.staticcheck": true }
-                }
-            }"#,
+            r#"
+                [settings.vscode-css-language-server.css]
+                validate = false
+                lint = { zeroUnits = "warning" }
+
+                [settings.gopls]
+                "gopls.staticcheck" = true
+            "#,
         )
         .unwrap();
         let css = config
@@ -479,19 +434,27 @@ mod tests {
     #[test]
     fn reads_each_setting() {
         let config = parse(
-            r#"{
-                "dark": true,
-                "theme": { "function": { "bold": true } },
-                "themes": { "rust": { "macro": { "italic": true } } },
-                "servers": { "python": [["pylsp"]], "markdown": [] }
-            }"#,
+            r#"
+                dark = true
+                theme = { function = { bold = true } }
+
+                [themes.rust]
+                macro = { italic = true }
+
+                [servers]
+                python = [["pylsp"]]
+                markdown = []
+            "#,
         )
         .unwrap();
         assert_eq!(config.dark, Some(true));
-        assert_eq!(config.theme["function"]["bold"], true);
+        assert_eq!(config.theme["function"]["bold"].as_bool(), Some(true));
         // A theme given is in place of the default, not over it.
         assert!(config.theme.get("*.mutable").is_none());
-        assert_eq!(config.themes["rust"]["macro"]["italic"], true);
+        assert_eq!(
+            config.themes["rust"]["macro"]["italic"].as_bool(),
+            Some(true)
+        );
         assert_eq!(config.servers["python"], [server(&[&["pylsp"]])]);
         assert_eq!(config.servers["markdown"], Vec::new());
         // Other languages keep their servers.
@@ -501,12 +464,11 @@ mod tests {
     #[test]
     fn reads_settings() {
         let config = parse(
-            r#"{
-                "settings": {
-                    "rust-analyzer": { "rust-analyzer": { "check": { "command": "clippy" } } },
-                    "nixd": { "nixd": { "formatting": { "command": ["nixfmt"] } } }
-                }
-            }"#,
+            r#"
+                [settings]
+                rust-analyzer.rust-analyzer.check.command = "clippy"
+                nixd.nixd.formatting.command = ["nixfmt"]
+            "#,
         )
         .unwrap();
         let rust = &config.settings["rust-analyzer"]["rust-analyzer"];
@@ -519,10 +481,9 @@ mod tests {
 
     #[test]
     fn reads_servers_and_their_alternatives() {
-        let config = parse(
-            r#"{ "servers": { "python": [[["ty", "server"], ["pylsp"]], ["ruff", "server"]] } }"#,
-        )
-        .unwrap();
+        let config =
+            parse(r#"servers.python = [[["ty", "server"], ["pylsp"]], ["ruff", "server"]]"#)
+                .unwrap();
         assert_eq!(
             config.servers["python"],
             [
@@ -535,46 +496,42 @@ mod tests {
             "[[]]",
             "[[[]]]",
             r#"[[["ruff"], []]]"#,
-            "null",
+            r#""ruff""#,
         ] {
-            let json = format!(r#"{{ "servers": {{ "python": {wrong} }} }}"#);
-            assert!(parse(&json).is_err(), "{wrong}");
+            assert!(
+                parse(&format!("servers.python = {wrong}")).is_err(),
+                "{wrong}"
+            );
         }
-        assert!(parse(r#"{ "linters": {} }"#).is_err());
-    }
-
-    #[test]
-    fn reads_comments() {
-        let json = "{ // \"dark\": true,\n \"grid\": /* not \"//\" */ true, \"margin\": 80 /**/ }";
-        let config = parse(json).unwrap();
-        assert!(config.grid);
-        assert_eq!(config.dark, None);
-        assert_eq!(config.margin, Some(80));
-        let text = r#"{ "a": "// \" /* " }"#;
-        assert_eq!(uncommented(text), text);
-        assert_eq!(uncommented("1 /* x\ny */ 2"), "1     \n     2");
+        assert!(parse("[linters]").is_err());
     }
 
     #[test]
     fn entries_are_given_over_the_defaults() {
-        let config =
-            parse(r#"{ "colors": { "hover": "red" }, "settings": { "gopls": {} } }"#).unwrap();
+        let config = parse(
+            r#"
+                colors.hover = "red"
+                settings.gopls = {}
+            "#,
+        )
+        .unwrap();
         assert!(config.colors.hover.is_some());
         assert!(config.colors.diff_rule.is_none());
         assert!(config.settings.contains_key("gopls"));
+        assert_eq!(config.servers["rust"], [server(&[&["rust-analyzer"]])]);
     }
 
     #[test]
     fn reads_shaded_settings() {
         let config = parse(
-            r##"{
-                "scheme": "solarized-light",
-                "underlines": {
-                    "error": "#ff0000",
-                    "warning": { "dark": "yellow" },
-                    "hint": { "light": "grey", "dark": "rgba(255, 255, 255, 0.5)" }
-                }
-            }"##,
+            r##"
+                scheme = "solarized-light"
+
+                [underlines]
+                error = "#ff0000"
+                warning = { dark = "yellow" }
+                hint = { light = "grey", dark = "rgba(255, 255, 255, 0.5)" }
+            "##,
         )
         .unwrap();
         let scheme = config.scheme;
@@ -598,8 +555,8 @@ mod tests {
             rgba("rgba(255, 255, 255, 0.5)")
         );
         assert_eq!(underlines.information, None);
-        assert_eq!(parse(r#"{ "margin": 100 }"#).unwrap().margin, Some(100));
-        let config = parse(r#"{ "scheme": { "light": "kate", "dark": "oblivion" } }"#).unwrap();
+        assert_eq!(parse("margin = 100").unwrap().margin, Some(100));
+        let config = parse(r#"scheme = { light = "kate", dark = "oblivion" }"#).unwrap();
         assert_eq!(
             config.scheme,
             Shaded::Each {
@@ -612,12 +569,11 @@ mod tests {
     #[test]
     fn reads_own_colours() {
         let colors = parse(
-            r#"{
-                "colors": {
-                    "diff_added": { "light": "green", "dark": "lime" },
-                    "hover": "rgba(0, 0, 0, 0.1)"
-                }
-            }"#,
+            r#"
+                [colors]
+                diff_added = { light = "green", dark = "lime" }
+                hover = "rgba(0, 0, 0, 0.1)"
+            "#,
         )
         .unwrap()
         .colors;
@@ -626,31 +582,38 @@ mod tests {
         assert_eq!(color(colors.diff_added.as_ref(), true), rgba("lime"));
         assert_eq!(color(colors.hover.as_ref(), true), rgba("rgba(0,0,0,0.1)"));
         assert_eq!(color(colors.diff_removed.as_ref(), true), None);
-        assert_eq!(parse("{}").unwrap().colors.diff_rule, None);
     }
 
     #[test]
     fn mistakes_are_explained() {
-        let error = |json| parse(json).unwrap_err();
+        let error = |toml| parse(toml).unwrap_err();
+        assert!(error("drak = true").contains("unknown field `drak`"));
         assert!(
-            parse(r#"{ "drak": true }"#)
-                .unwrap_err()
-                .contains("unknown field `drak`")
-        );
-        assert!(
-            error(r#"{ "servers": { "python": [["pylsp"]], "c": ["clangd"] } }"#)
+            error("servers.python = [[\"pylsp\"]]\nservers.c = [\"clangd\"]")
                 .starts_with("servers.c[0]: a server is a command line")
         );
-        assert!(error("[]").contains("not an object"));
-        assert!(error("{ \n\"dark\" }").contains("line 2"));
-        assert!(error(r#"{ "scheme": 1 }"#).contains("expected a string"));
-        assert!(error(r#"{ "scheme": { "lite": "kate" } }"#).contains("unknown field `lite`"));
+        assert!(error("\ndark =").contains("line 2"));
+        assert!(error("scheme = 1").contains("expected a string"));
+        assert!(error(r#"scheme = { lite = "kate" }"#).contains("unknown field `lite`"));
+        assert!(error(r#"underlines.error = "rouge""#).contains("“rouge” is not a color"));
+        assert!(error(r#"underlines.eror = "red""#).contains("unknown field `eror`"));
+        assert!(error(r#"colors.diff_add = "red""#).contains("unknown field `diff_add`"));
+    }
+
+    #[test]
+    fn json_from_before_is_pointed_out() {
+        let dir = std::env::temp_dir().join(format!("craft-config-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (toml, json) = (dir.join("config.toml"), dir.join("config.json"));
+        assert!(super::read(&toml, &json).is_ok());
+        std::fs::write(&json, "{}").unwrap();
         assert!(
-            error(r#"{ "underlines": { "error": "rouge" } }"#).contains("“rouge” is not a color")
+            super::read(&toml, &json)
+                .unwrap_err()
+                .contains("instead, in TOML")
         );
-        assert!(error(r#"{ "underlines": { "eror": "red" } }"#).contains("unknown field `eror`"));
-        assert!(
-            error(r#"{ "colors": { "diff_add": "red" } }"#).contains("unknown field `diff_add`")
-        );
+        std::fs::write(&toml, "dark = true").unwrap();
+        assert_eq!(super::read(&toml, &json).unwrap().dark, Some(true));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

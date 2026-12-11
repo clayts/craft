@@ -118,14 +118,14 @@ pub struct Look {
 }
 
 impl Theme {
-    /// The theme `json` gives, or else what is wrong with it, and where.
-    fn read(json: &serde_json::Value) -> Result<Self, String> {
-        crate::config::deserialize(json)
+    /// The theme `rules` give, or else what is wrong with it, and where.
+    fn read(rules: &toml::Table) -> Result<Self, String> {
+        crate::config::deserialize(toml::Value::Table(rules.clone()))
     }
 
     #[cfg(test)]
-    fn parse(json: &str) -> Result<Self, String> {
-        Self::read(&serde_json::from_str(json).expect("JSON"))
+    fn parse(toml: &str) -> Result<Self, String> {
+        Self::read(&toml::from_str(toml).expect("TOML"))
     }
 
     /// How a token of type `kind` with `modifiers` looks, in dark or light.
@@ -272,12 +272,12 @@ mod tests {
     #[test]
     fn specific_rules_win_and_later_ones_break_ties() {
         let theme = Theme::parse(
-            r#"{
-                "*.mutable": { "underline": true, "light": "red" },
-                "variable": { "light": "blue", "dark": "navy" },
-                "variable.mutable, *.public": { "light": "green" },
-                "*.unsafe": { "light": "purple", "bold": true }
-            }"#,
+            r#"
+                "*.mutable" = { underline = true, light = "red" }
+                variable = { light = "blue", dark = "navy" }
+                "variable.mutable, *.public" = { light = "green" }
+                "*.unsafe" = { light = "purple", bold = true }
+            "#,
         )
         .unwrap();
         let variable = theme.look("variable", &[], false);
@@ -296,24 +296,21 @@ mod tests {
 
     #[test]
     fn language_themes_set_what_they_set_over_the_general_one() {
-        let parse = |json| Theme::parse(json).unwrap();
+        let parse = |toml| Theme::parse(toml).unwrap();
         let themes = Themes {
             general: parse(
-                r#"{
-                    "function": { "light": "blue", "bold": true },
-                    "function.declaration": { "light": "navy", "italic": true }
-                }"#,
+                r#"
+                    function = { light = "blue", bold = true }
+                    "function.declaration" = { light = "navy", italic = true }
+                "#,
             ),
             languages: BTreeMap::from([
                 (
                     "rust".to_owned(),
-                    parse(r#"{ "function": { "light": "orange" } }"#),
+                    parse(r#"function = { light = "orange" }"#),
                 ),
-                (
-                    "c".to_owned(),
-                    parse(r#"{ "function": { "light": "green" } }"#),
-                ),
-                ("chdr".to_owned(), parse(r#"{ "*": { "italic": false } }"#)),
+                ("c".to_owned(), parse(r#"function = { light = "green" }"#)),
+                ("chdr".to_owned(), parse(r#""*" = { italic = false }"#)),
             ]),
         };
         let look = |languages: &[&str], modifiers: &[&str]| {
@@ -338,10 +335,10 @@ mod tests {
 
     #[test]
     fn mistakes_are_explained() {
-        let error = |json| Theme::parse(json).unwrap_err();
-        assert!(error(r#"{ "function": { "light": "bleu" } }"#).contains("“bleu” is not a color"));
-        assert!(error(r#"{ "function": { "colour": "red" } }"#).contains("unknown field `colour`"));
-        assert!(error(r#"{ "function..mutable": {} }"#).contains("is not a selector"));
-        assert!(error(r#"{ "function, ": {} }"#).contains("“” is not a selector"));
+        let error = |toml| Theme::parse(toml).unwrap_err();
+        assert!(error(r#"function = { light = "bleu" }"#).contains("“bleu” is not a color"));
+        assert!(error(r#"function = { colour = "red" }"#).contains("unknown field `colour`"));
+        assert!(error(r#""function..mutable" = {}"#).contains("is not a selector"));
+        assert!(error(r#""function, " = {}"#).contains("“” is not a selector"));
     }
 }
