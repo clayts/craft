@@ -81,6 +81,13 @@ impl Notices {
         self.0.rows.n_items() == 0
     }
 
+    /// Whether any server is listed at work: at work for a moment, until
+    /// done for a moment.
+    pub fn busy(&self) -> bool {
+        // Servers at work are listed first.
+        (self.0.notices().next()).is_some_and(|notice| matches!(notice, Notice::Busy { .. }))
+    }
+
     /// How many failures are listed.
     pub fn errors(&self) -> usize {
         (self.0.notices())

@@ -24,7 +24,7 @@ const MAX_WIDTH: f64 = 0.6;
 const PAGES: [(&str, &str, &str); 4] = [
     (FILES, "Files", "folder-symbolic"),
     (SEARCH, "Find and Replace", "system-search-symbolic"),
-    (DIAGNOSTICS, "Diagnostics", "dialog-warning-symbolic"),
+    (DIAGNOSTICS, "Diagnostics", DIAGNOSTICS_ICON),
     (GIT, "Git", "builder-vcs-git-symbolic"),
 ];
 
@@ -32,6 +32,9 @@ pub const FILES: &str = "files";
 pub const SEARCH: &str = "search";
 pub const GIT: &str = "git";
 pub const DIAGNOSTICS: &str = "diagnostics";
+
+/// The Diagnostics toggle's icon, while servers are not at work.
+const DIAGNOSTICS_ICON: &str = "dialog-warning-symbolic";
 
 #[derive(Clone)]
 pub struct Sidebar(Rc<Inner>);
@@ -58,6 +61,8 @@ struct Inner {
     arranging: Cell<bool>,
     /// How many errors are found, on the Diagnostics toggle.
     errors: gtk::Label,
+    /// The Diagnostics toggle's icon, or a spinner while servers are at work.
+    activity: gtk::Stack,
     /// How many files have changed, on the Git toggle.
     changes: gtk::Label,
     /// Whether only the find page showed the sidebar, which is to be hidden
@@ -112,6 +117,7 @@ impl Sidebar {
             diagnosable: Cell::new(false),
             arranging: Cell::new(false),
             errors: badge("errors"),
+            activity: activity(),
             changes: badge("changes"),
             revealed: Cell::new(false),
         }));
@@ -252,6 +258,12 @@ impl Sidebar {
         show_count(&self.0.errors, errors);
     }
 
+    /// Shows a spinner in place of the Diagnostics toggle's icon while
+    /// servers are `busy`.
+    pub fn set_busy(&self, busy: bool) {
+        (self.0.activity).set_visible_child_name(if busy { "busy" } else { "idle" });
+    }
+
     /// Shows how many files have `changed`, as git's page lists them, on the
     /// Git toggle.
     pub fn set_changes(&self, changed: usize) {
@@ -297,22 +309,24 @@ impl Inner {
             .tooltip(tooltip)
             .icon_name(icon)
             .build();
-        let badge = match name {
-            DIAGNOSTICS => &self.errors,
-            GIT => &self.changes,
+        let (badge, icon): (_, gtk::Widget) = match name {
+            DIAGNOSTICS => {
+                // Taken from the toggle it was on before.
+                if let Some(overlay) = self.activity.parent().and_downcast::<gtk::Overlay>() {
+                    overlay.set_child(None::<&gtk::Widget>);
+                }
+                (&self.errors, self.activity.clone().upcast())
+            }
+            GIT => (
+                &self.changes,
+                padded(gtk::Image::from_icon_name(icon)).upcast(),
+            ),
             _ => return toggle,
         };
         // Taken from the toggle it was on before.
         if let Some(overlay) = badge.parent().and_downcast::<gtk::Overlay>() {
             overlay.remove_overlay(badge);
         }
-        // The badge over the icon's corner, the icon as wide again on its
-        // other side, to stay in the middle.
-        let icon = gtk::Image::builder()
-            .icon_name(icon)
-            .margin_start(8)
-            .margin_end(8)
-            .build();
         let overlay = gtk::Overlay::builder().child(&icon).build();
         overlay.add_overlay(badge);
         toggle.set_child(Some(&overlay));
@@ -325,6 +339,29 @@ impl Inner {
             .flatten()
             .map(String::from)
     }
+}
+
+/// The Diagnostics toggle's icon, `idle`, or a spinner in its place,
+/// `busy`.
+fn activity() -> gtk::Stack {
+    let stack = padded(gtk::Stack::new());
+    stack.add_named(&gtk::Image::from_icon_name(DIAGNOSTICS_ICON), Some("idle"));
+    // As large as the icon, which the stack keeps its size.
+    let spinner = adw::Spinner::builder()
+        .halign(gtk::Align::Center)
+        .valign(gtk::Align::Center)
+        .build();
+    stack.add_named(&spinner, Some("busy"));
+    stack.set_visible_child_name("idle");
+    stack
+}
+
+/// `icon`, for a toggle with a badge over its corner, as wide again on each
+/// side, to stay in the middle with the badge beside it.
+fn padded<W: IsA<gtk::Widget>>(icon: W) -> W {
+    icon.set_margin_start(8);
+    icon.set_margin_end(8);
+    icon
 }
 
 /// A badge, of the kind `class`, to show a count over a toggle's corner.

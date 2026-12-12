@@ -1181,13 +1181,15 @@ impl Window {
         self.update_diagnostics();
     }
 
-    /// Shows how many errors are found on the Diagnostics toggle, and the
-    /// toggle only while a server runs or its page lists what servers say of
+    /// Shows how many errors are found on the Diagnostics toggle, and a
+    /// spinner on it while its page lists servers at work, and the toggle
+    /// only while a server runs or its page lists what servers say of
     /// themselves.
     fn update_diagnostics(&self) {
         let imp = self.imp();
         let sidebar = self.sidebar();
         sidebar.set_errors(imp.diagnostics.errors());
+        sidebar.set_busy(imp.diagnostics.notices().busy());
         sidebar.set_diagnosable(imp.running.get() || !imp.diagnostics.notices().is_empty());
     }
 
