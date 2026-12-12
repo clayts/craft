@@ -484,10 +484,17 @@ fn renaming(old: &gio::File, new: &gio::File) -> (RenameFilesParams, Uri) {
 mod tests {
     use super::*;
 
-    /// The servers that `json` gives languages, over Craft's defaults.
+    /// The servers that `json` gives languages, each by its command line,
+    /// over Craft's defaults.
     fn given(json: &str) -> Known {
         let mut servers = DEFAULT_SERVERS.clone();
-        servers.extend(serde_json::from_str::<BTreeMap<_, _>>(json).unwrap());
+        let given: BTreeMap<String, Vec<Vec<String>>> = serde_json::from_str(json).unwrap();
+        servers.extend((given.into_iter()).map(|(language, commands)| {
+            let servers = (commands.into_iter())
+                .map(|command| config::Server(vec![command]))
+                .collect();
+            (language, servers)
+        }));
         known(Box::leak(Box::new(servers)), &DEFAULT_SERVERS)
     }
 

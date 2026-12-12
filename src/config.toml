@@ -233,57 +233,62 @@ zig.servers = ["zls"]
 
 # Each language server, by name: by default, the name of its program, which
 # runs it without arguments unless given otherwise.
-#   command, the command line that runs it, or a list of them, to run the
-#     first found on the project's PATH.
+#   command, what runs it, each part of which can be given alone, the other
+#     staying as it is:
+#     executable, its program, by name or path, or a list of them, to run the
+#       first found on the project's PATH; by default, the server's name.
+#     arguments, what the program is given, whichever it is; by default,
+#       none.
 #   settings, as its documentation gives them, under the names of their
 #     sections, such as "rust-analyzer" or "yaml".
 #   initialization, what it is told as it starts, its initialization options,
 #     as its documentation gives them.
 [servers]
-astro-ls.command = ["astro-ls", "--stdio"]
-basedpyright-langserver.command = ["basedpyright-langserver", "--stdio"]
-bash-language-server.command = ["bash-language-server", "start"]
-blueprint-compiler.command = ["blueprint-compiler", "lsp"]
-buf.command = ["buf", "lsp", "serve"]
-dart.command = ["dart", "language-server"]
-docker-langserver.command = ["docker-langserver", "--stdio"]
-dot-language-server.command = ["dot-language-server", "--stdio"]
-elp.command = ["elp", "server"]
-expert.command = ["expert", "--stdio"]
-fish-lsp.command = ["fish-lsp", "start"]
-glslls.command = ["glslls", "--stdin"]
-intelephense.command = ["intelephense", "--stdio"]
-julia.command = ["julia", "--startup-file=no", "--history-file=no", "--quiet", "-e", "using LanguageServer; runserver()"]
-kotlin-lsp.command = ["kotlin-lsp", "--stdio"]
-lake.command = ["lake", "serve"]
-lean.command = ["lean", "--server"]
-marksman.command = ["marksman", "server"]
-matlab-language-server.command = ["matlab-language-server", "--stdio"]
-mesonlsp.command = ["mesonlsp", "--lsp"]
-nomicfoundation-solidity-language-server.command = ["nomicfoundation-solidity-language-server", "--stdio"]
-OmniSharp.command = ["OmniSharp", "--languageserver"]
-perlnavigator.command = ["perlnavigator", "--stdio"]
-phpactor.command = ["phpactor", "language-server"]
-puppet-languageserver.command = ["puppet-languageserver", "--stdio"]
-pyright-langserver.command = ["pyright-langserver", "--stdio"]
-R.command = ["R", "--no-echo", "-e", "languageserver::run()"]
-rpm_lsp_server.command = ["rpm_lsp_server", "--stdio"]
-ruff.command = ["ruff", "server"]
-rumdl.command = ["rumdl", "server"]
-solc.command = ["solc", "--lsp"]
-superhtml.command = ["superhtml", "lsp"]
-swipl.command = ["swipl", "-g", "use_module(library(lsp_server)).", "-g", "lsp_server:main", "-t", "halt", "--", "stdio"]
-taplo.command = ["taplo", "lsp", "stdio"]
-terraform-ls.command = ["terraform-ls", "serve"]
-tflint.command = ["tflint", "--langserver"]
-tombi.command = ["tombi", "lsp"]
+astro-ls.command = { executable = "astro-ls", arguments = ["--stdio"] }
+basedpyright-langserver.command = { executable = "basedpyright-langserver", arguments = ["--stdio"] }
+bash-language-server.command = { executable = "bash-language-server", arguments = ["start"] }
+blueprint-compiler.command = { executable = "blueprint-compiler", arguments = ["lsp"] }
+buf.command = { executable = "buf", arguments = ["lsp", "serve"] }
+dart.command = { executable = "dart", arguments = ["language-server"] }
+docker-langserver.command = { executable = "docker-langserver", arguments = ["--stdio"] }
+dot-language-server.command = { executable = "dot-language-server", arguments = ["--stdio"] }
+elp.command = { executable = "elp", arguments = ["server"] }
+expert.command = { executable = "expert", arguments = ["--stdio"] }
+fish-lsp.command = { executable = "fish-lsp", arguments = ["start"] }
+glslls.command = { executable = "glslls", arguments = ["--stdin"] }
+intelephense.command = { executable = "intelephense", arguments = ["--stdio"] }
+julia.command = { executable = "julia", arguments = ["--startup-file=no", "--history-file=no", "--quiet", "-e", "using LanguageServer; runserver()"] }
+kotlin-lsp.command = { executable = "kotlin-lsp", arguments = ["--stdio"] }
+lake.command = { executable = "lake", arguments = ["serve"] }
+lean.command = { executable = "lean", arguments = ["--server"] }
+marksman.command = { executable = "marksman", arguments = ["server"] }
+matlab-language-server.command = { executable = "matlab-language-server", arguments = ["--stdio"] }
+mesonlsp.command = { executable = "mesonlsp", arguments = ["--lsp"] }
+nomicfoundation-solidity-language-server.command = { executable = "nomicfoundation-solidity-language-server", arguments = ["--stdio"] }
+OmniSharp.command = { executable = "OmniSharp", arguments = ["--languageserver"] }
+perlnavigator.command = { executable = "perlnavigator", arguments = ["--stdio"] }
+phpactor.command = { executable = "phpactor", arguments = ["language-server"] }
+puppet-languageserver.command = { executable = "puppet-languageserver", arguments = ["--stdio"] }
+pyright-langserver.command = { executable = "pyright-langserver", arguments = ["--stdio"] }
+R.command = { executable = "R", arguments = ["--no-echo", "-e", "languageserver::run()"] }
+rpm_lsp_server.command = { executable = "rpm_lsp_server", arguments = ["--stdio"] }
+ruff.command = { executable = "ruff", arguments = ["server"] }
+rumdl.command = { executable = "rumdl", arguments = ["server"] }
+solc.command = { executable = "solc", arguments = ["--lsp"] }
+superhtml.command = { executable = "superhtml", arguments = ["lsp"] }
+swipl.command = { executable = "swipl", arguments = ["-g", "use_module(library(lsp_server)).", "-g", "lsp_server:main", "-t", "halt", "--", "stdio"] }
+taplo.command = { executable = "taplo", arguments = ["lsp", "stdio"] }
+terraform-ls.command = { executable = "terraform-ls", arguments = ["serve"] }
+tflint.command = { executable = "tflint", arguments = ["--langserver"] }
+tombi.command = { executable = "tombi", arguments = ["lsp"] }
 # TypeScript 7's own server.
-tsc.command = ["tsc", "--lsp", "--stdio"]
-twiggy-language-server.command = ["twiggy-language-server", "--stdio"]
-ty.command = ["ty", "server"]
-typescript-language-server.command = ["typescript-language-server", "--stdio"]
-vscode-solidity-server.command = ["vscode-solidity-server", "--stdio"]
-vtsls.command = ["vtsls", "--stdio"]
+tsc.command = { executable = "tsc", arguments = ["--lsp", "--stdio"] }
+twiggy-language-server.command = { executable = "twiggy-language-server", arguments = ["--stdio"] }
+ty.command = { executable = "ty", arguments = ["server"] }
+typescript-language-server.command = { executable = "typescript-language-server", arguments = ["--stdio"] }
+vscode-solidity-server.command = { executable = "vscode-solidity-server", arguments = ["--stdio"] }
+vtsls.command = { executable = "vtsls", arguments = ["--stdio"] }
+# tsc.command.executable = "tsgo"
 # rust-analyzer.settings.rust-analyzer.check.command = "clippy"
 
 # gopls picks things out only if told to as it starts, in releases to date.
@@ -292,17 +297,17 @@ initialization.semanticTokens = true
 
 # The Haskell server picks things out only if told to, before 2.15.
 [servers.haskell-language-server]
-command = [["haskell-language-server-wrapper", "--lsp"], ["haskell-language-server", "--lsp"]]
+command = { executable = ["haskell-language-server-wrapper", "haskell-language-server"], arguments = ["--lsp"] }
 settings.haskell.plugin.semanticTokens.globalOn = true
 
 # neocmakelsp picks things out only if told to as it starts.
 [servers.neocmakelsp]
-command = ["neocmakelsp", "stdio"]
+command = { executable = "neocmakelsp", arguments = ["stdio"] }
 initialization.semantic_token = true
 
 # nixd picks things out only if told to as it starts.
 [servers.nixd]
-command = ["nixd", "--semantic-tokens=true"]
+command = { executable = "nixd", arguments = ["--semantic-tokens=true"] }
 
 # nil formats only if given a formatter: nixfmt, as nixd uses unless told
 # otherwise.
@@ -311,23 +316,23 @@ settings.nil.formatting.command = ["nixfmt"]
 
 # Solargraph formats, with RuboCop, only if told to as it starts.
 [servers.solargraph]
-command = ["solargraph", "stdio"]
+command = { executable = "solargraph", arguments = ["stdio"] }
 initialization.formatting = true
 
 # The servers for HTML, CSS and JSON format only if told to, as they start.
 [servers.vscode-css-language-server]
-command = ["vscode-css-language-server", "--stdio"]
+command = { executable = "vscode-css-language-server", arguments = ["--stdio"] }
 initialization.provideFormatter = true
 
 [servers.vscode-html-language-server]
-command = ["vscode-html-language-server", "--stdio"]
+command = { executable = "vscode-html-language-server", arguments = ["--stdio"] }
 initialization.provideFormatter = true
 
 [servers.vscode-json-language-server]
-command = ["vscode-json-language-server", "--stdio"]
+command = { executable = "vscode-json-language-server", arguments = ["--stdio"] }
 initialization.provideFormatter = true
 
 # The YAML server formats only if told to.
 [servers.yaml-language-server]
-command = ["yaml-language-server", "--stdio"]
+command = { executable = "yaml-language-server", arguments = ["--stdio"] }
 settings.yaml.format.enable = true

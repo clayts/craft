@@ -218,7 +218,7 @@ Every setting, its default and what it does is in
 over it as it starts, or `config.toml` in `$XDG_CONFIG_HOME/craft` where that
 is set. It is in four tables: `editor`, for how editors show and edit text;
 `theme`, for how Craft looks; `languages`, for each language's servers,
-indent and tokens; and `servers`, for each server's command line, settings and
+indent and tokens; and `servers`, for each server's command, settings and
 initialization options. A setting given replaces the default, but for a
 table, where each thing given replaces that one alone, all the way down, the
 rest staying as they are: a setting for a server leaves the others Craft gives
@@ -254,7 +254,9 @@ makefile.indent = "tabs"
 rust.tokens = { function = { color = { light = "#c64600", dark = "#ffa348" } } }
 
 [servers]
-clangd.command = ["clangd", "--background-index"]
+clangd.command.arguments = ["--background-index"]
+# TypeScript 7's preview server, by its own name.
+tsc.command.executable = "tsgo"
 rust-analyzer.settings.rust-analyzer.check.command = "clippy"
 ```
 
@@ -267,10 +269,14 @@ headers. Where both have tokens, GtkSourceView's are over LSP's.
 A language's `servers` are asked in their order, each a server's name or a list
 of them, the first found on the project's `PATH` to be run, and `[]` runs none.
 Languages given the same server share it. A server is named after its program,
-which runs it with no arguments unless its `command` says otherwise; its
-`settings` are as its documentation gives them, under the names of their
-sections. A server given and not found is an error, as is a language's first by
-default where none of its servers is found.
+which runs it with no arguments unless its `command` says otherwise: its
+`executable`, a program by name or path, or a list of them, the first found on
+the `PATH` to be run, and its `arguments`, a list. Either can be given alone,
+the other staying as it is, so `tsc.command.executable = "tsgo"` runs tsgo with
+the arguments Craft gives tsc. A server's `settings` are as its documentation
+gives them, under the names of their sections. A server given and not found is
+an error, as is a language's first by default where none of its servers is
+found.
 
 `theme.syntax` restyles the scheme, by GtkSourceView's names for kinds of
 text: `keyword`, `string`, `comment` and the others every language has, a

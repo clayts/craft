@@ -161,8 +161,9 @@ impl Choice {
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ServerSettings {
-    /// What runs it, if not its name alone.
-    pub command: Option<Server>,
+    /// What runs it, as far as it is given.
+    #[serde(default)]
+    pub command: Command,
     /// Its settings, as it documents them, by section.
     pub settings: Option<serde_json::Value>,
     /// What it is told as it starts, its initialization options, as it
@@ -170,41 +171,86 @@ pub struct ServerSettings {
     pub initialization: Option<serde_json::Value>,
 }
 
-/// A language server: the command lines to run it with, the first found
-/// winning, as one or a list of them.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Server(pub Vec<Vec<String>>);
+/// What runs a language server, as far as it is given: its program, or the
+/// first found of several, and what it is given, either of which can be
+/// given alone, over the default's.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Command {
+    /// Its programs, by name or path, the first found on the PATH to be run,
+    /// if not the server's name.
+    pub executable: Option<Vec<String>>,
+    /// Its arguments, whichever program is run.
+    pub arguments: Vec<String>,
+}
 
-impl<'de> Deserialize<'de> for Server {
+/// What a command is, for errors.
+const COMMAND: &str = "a command is a table of its executable and arguments, such as \
+                       { executable = \"ruff\", arguments = [\"server\"] }";
+
+impl<'de> Deserialize<'de> for Command {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         #[derive(Deserialize)]
-        #[serde(untagged)]
-        enum Given {
-            One(Vec<String>),
-            Some(Vec<Vec<String>>),
+        #[serde(deny_unknown_fields)]
+        struct Given {
+            executable: Option<Executable>,
+            #[serde(default)]
+            arguments: Vec<String>,
         }
-        let commands = match Given::deserialize(deserializer) {
-            Ok(Given::One(command)) => vec![command],
-            Ok(Given::Some(commands)) => commands,
-            Err(_) => Vec::new(),
-        };
-        if commands.is_empty() || commands.iter().any(Vec::is_empty) {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Executable {
+            One(String),
+            First(Vec<String>),
+        }
+        let value = serde_json::Value::deserialize(deserializer)?;
+        if value.is_array() {
+            return Err(de::Error::custom(format!(
+                "{COMMAND}, not a command line, so that either can be given alone"
+            )));
+        }
+        if !value.is_object() {
+            return Err(de::Error::custom(COMMAND));
+        }
+        let given = Given::deserialize(value).map_err(de::Error::custom)?;
+        let executable = given.executable.map(|executable| match executable {
+            Executable::One(program) => vec![program],
+            Executable::First(programs) => programs,
+        });
+        if (executable.as_ref())
+            .is_some_and(|programs| programs.is_empty() || programs.iter().any(String::is_empty))
+        {
             return Err(de::Error::custom(
-                "a command is a command line, such as [\"ruff\", \"server\"], or a list of \
-                 them, the first found on the PATH to be run",
+                "an executable is a program, by name or path, or a list of them, the first \
+                 found on the PATH to be run",
             ));
         }
-        Ok(Self(commands))
+        Ok(Self {
+            executable,
+            arguments: given.arguments,
+        })
     }
 }
 
+/// A language server: the command lines to run it with, the first found
+/// winning.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Server(pub Vec<Vec<String>>);
+
 impl Config {
-    /// The command lines that run the server `name`: as it is given, or else
-    /// its name alone.
+    /// The command lines that run the server `name`: each of its programs,
+    /// or else its name, with its arguments.
     fn commands(&self, name: &str) -> Vec<Vec<String>> {
-        (self.servers.get(name))
-            .and_then(|server| server.command.as_ref())
-            .map_or_else(|| vec![vec![name.to_owned()]], |command| command.0.clone())
+        let command = self.servers.get(name).map(|server| &server.command);
+        let programs = (command.and_then(|command| command.executable.clone()))
+            .unwrap_or_else(|| vec![name.to_owned()]);
+        let arguments = command.map_or(&[][..], |command| &command.arguments);
+        (programs.into_iter())
+            .map(|program| {
+                std::iter::once(program)
+                    .chain(arguments.iter().cloned())
+                    .collect()
+            })
+            .collect()
     }
 
     /// Each language's servers, as it gives them, by either identifier, each
@@ -511,6 +557,12 @@ mod tests {
         )
     }
 
+    /// The command lines that run the server `name`, as one of a language's
+    /// servers.
+    fn server_of(config: &super::Config, name: &str) -> Server {
+        Server(config.commands(name))
+    }
+
     fn rgba(color: &str) -> Option<gdk::RGBA> {
         gdk::RGBA::parse(color).ok()
     }
@@ -731,7 +783,7 @@ mod tests {
             r#"
                 languages.python.servers = [["ty", "pylsp"], "ruff"]
                 languages.ini.servers = ["ini-ls"]
-                servers.ini-ls.command = [["ini-ls", "--stdio"], ["ini-lsp"]]
+                servers.ini-ls.command = { executable = ["ini-ls", "ini-lsp"], arguments = ["--stdio"] }
             "#,
         )
         .unwrap();
@@ -745,9 +797,18 @@ mod tests {
         );
         assert_eq!(
             servers["ini"],
-            [server(&[&["ini-ls", "--stdio"], &["ini-lsp"]])]
+            [server(&[&["ini-ls", "--stdio"], &["ini-lsp", "--stdio"]])]
         );
-        for wrong in ["[]", "[[]]", "[[[]]]", r#"[["ruff"], []]"#, r#""ruff""#] {
+        for wrong in [
+            "[]",
+            r#"["ruff", "server"]"#,
+            r#""ruff""#,
+            "{ executable = [] }",
+            r#"{ executable = "" }"#,
+            r#"{ executable = ["ruff", ""] }"#,
+            r#"{ executable = ["ruff"], arguments = "server" }"#,
+            r#"{ program = "ruff" }"#,
+        ] {
             assert!(
                 parse(&format!("servers.ruff.command = {wrong}")).is_err(),
                 "{wrong}"
@@ -755,6 +816,59 @@ mod tests {
         }
         assert!(parse("languages.python.servers = \"ruff\"").is_err());
         assert!(parse("[linters]").is_err());
+    }
+
+    #[test]
+    fn a_command_s_executable_and_arguments_are_given_alone() {
+        let config = parse(
+            r#"
+                servers.tsc.command.executable = "tsgo"
+                servers.ruff.command.arguments = ["server", "--preview"]
+                servers.nixd.command.executable = ["/opt/nixd/bin/nixd", "nixd"]
+                servers.pylsp.command.arguments = ["-v"]
+                servers.ty.command = { executable = "/opt/ty" }
+            "#,
+        )
+        .unwrap();
+        let commands = |name: &str| server_of(&config, name);
+        // The executable given keeps the default's arguments.
+        assert_eq!(commands("tsc"), server(&[&["tsgo", "--lsp", "--stdio"]]));
+        assert_eq!(
+            commands("nixd"),
+            server(&[
+                &["/opt/nixd/bin/nixd", "--semantic-tokens=true"],
+                &["nixd", "--semantic-tokens=true"]
+            ])
+        );
+        // As do arguments given the default's executable.
+        assert_eq!(
+            commands("ruff"),
+            server(&[&["ruff", "server", "--preview"]])
+        );
+        // A server with none is run by its name.
+        assert_eq!(commands("pylsp"), server(&[&["pylsp", "-v"]]));
+        // A command given as a table keeps the default's arguments too.
+        assert_eq!(commands("ty"), server(&[&["/opt/ty", "server"]]));
+        // Its settings are found by what runs it now.
+        let tsgo = parse(
+            r#"
+                servers.tsc.command.executable = "tsgo"
+                servers.tsc.initialization.x = 1
+            "#,
+        )
+        .unwrap();
+        let initialization = tsgo.initialization(&["tsgo", "--lsp", "--stdio"]);
+        assert_eq!(initialization.unwrap()["x"], 1);
+        assert!(tsgo.initialization(&["tsc", "--lsp", "--stdio"]).is_none());
+        // Each of a list of executables is given the arguments.
+        let defaults = parse("").unwrap();
+        assert_eq!(
+            server_of(&defaults, "haskell-language-server"),
+            server(&[
+                &["haskell-language-server-wrapper", "--lsp"],
+                &["haskell-language-server", "--lsp"]
+            ])
+        );
     }
 
     #[test]
@@ -857,8 +971,14 @@ mod tests {
         assert!(error("editor.wrap = true").contains("unknown field `wrap`"));
         assert!(error("dark = true").contains("unknown field `dark`"));
         assert!(
-            error("servers.clangd.command = [\"clangd\", []]")
-                .starts_with("servers.clangd.command: a command is a command line")
+            error(r#"servers.clangd.command = ["clangd", "--background-index"]"#).starts_with(
+                "servers.clangd.command: a command is a table of its executable and arguments, \
+                 such as { executable = \"ruff\", arguments = [\"server\"] }, not a command line"
+            )
+        );
+        assert!(
+            error(r#"servers.clangd.command.parameters = ["--background-index"]"#)
+                .contains("unknown field `parameters`, expected `executable` or `arguments`")
         );
         assert!(error("\neditor.grid =").contains("line 2"));
         assert!(error("theme.scheme = 1").contains("expected a string"));
