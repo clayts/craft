@@ -117,6 +117,8 @@ pub struct History {
     shown: glib::WeakRef<gtk::Widget>,
     /// The two fingers swiping across the touchpad.
     swipe: RefCell<Swipe>,
+    /// Where the pointer is over the window, as scrolls do not say.
+    pointer: Cell<Option<(f64, f64)>>,
 }
 
 impl History {
@@ -224,18 +226,15 @@ fn is_untitled(file: &gio::File) -> bool {
     file.uri_scheme().as_deref() == Some("untitled")
 }
 
-/// Shows the back and forward buttons, and enables their actions, while
-/// there is anywhere to go back or forward to.
+/// Shows the back and forward buttons while there is anywhere to go, each
+/// enabled while there is somewhere to go its way.
 fn update(win: &Window) {
     let imp = win.imp();
-    for (back, button, action) in [
-        (true, &imp.back_button, "win.go-back"),
-        (false, &imp.forward_button, "win.go-forward"),
-    ] {
-        let can = imp.history.can_go(back);
-        button.set_visible(can);
-        win.action_set_enabled(action, can);
-    }
+    let (back, forward) = (imp.history.can_go(true), imp.history.can_go(false));
+    win.action_set_enabled("win.go-back", back);
+    win.action_set_enabled("win.go-forward", forward);
+    imp.back_button.set_visible(back || forward);
+    imp.forward_button.set_visible(back || forward);
 }
 
 /// Makes the back and forward buttons for the header bar.
@@ -324,6 +323,26 @@ pub fn connect(win: &Window) {
     ));
     win.add_controller(click);
 
+    let motion = gtk::EventControllerMotion::new();
+    motion.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let follow = move |win: &Window, x: f64, y: f64| win.imp().history.pointer.set(Some((x, y)));
+    motion.connect_enter(glib::clone!(
+        #[weak]
+        win,
+        move |_, x, y| follow(&win, x, y)
+    ));
+    motion.connect_motion(glib::clone!(
+        #[weak]
+        win,
+        move |_, x, y| follow(&win, x, y)
+    ));
+    motion.connect_leave(glib::clone!(
+        #[weak]
+        win,
+        move |_| win.imp().history.pointer.set(None)
+    ));
+    win.add_controller(motion);
+
     let scroll = gtk::EventControllerLegacy::new();
     scroll.set_propagation_phase(gtk::PropagationPhase::Capture);
     scroll.connect_event(glib::clone!(
@@ -393,7 +412,8 @@ impl Swipe {
             return if taken { Step::Take } else { Step::Pass };
         }
         if let Self::Idle = self {
-            if dx == 0.0 && dy == 0.0 {
+            // Only scrolling across, if at all, starts a swipe or not.
+            if dx == 0.0 {
                 return Step::Pass;
             }
             let back = dx < 0.0;
@@ -455,9 +475,7 @@ fn swiped(win: &Window, event: &gdk::Event) -> glib::Propagation {
             .borrow_mut()
             .step(event.time(), scroll.deltas(), scroll.is_stop(), |back| {
                 history.can_go(back)
-                    && event
-                        .position()
-                        .is_some_and(|(x, y)| at_edge(win, x, y, back))
+                    && (history.pointer.get()).is_some_and(|(x, y)| at_edge(win, x, y, back))
             });
     match step {
         Step::Pass => glib::Propagation::Proceed,
@@ -469,11 +487,10 @@ fn swiped(win: &Window, event: &gdk::Event) -> glib::Propagation {
     }
 }
 
-/// Whether what is at `x`, `y` on `win`'s surface can scroll no further
-/// left, if `back`, or else right.
+/// Whether what is at `x`, `y` in `win` can scroll no further left, if
+/// `back`, or else right.
 fn at_edge(win: &Window, x: f64, y: f64, back: bool) -> bool {
-    let (dx, dy) = win.surface_transform();
-    let Some(picked) = win.pick(x - dx, y - dy, gtk::PickFlags::DEFAULT) else {
+    let Some(picked) = win.pick(x, y, gtk::PickFlags::DEFAULT) else {
         return true;
     };
     let Some(scrolled) = picked
@@ -572,6 +589,15 @@ mod tests {
             steps(&deltas, |_| true)
                 .iter()
                 .all(|step| *step == Step::Pass)
+        );
+    }
+
+    #[test]
+    fn scrolling_only_up_or_down_first_leaves_the_swipe_to_come() {
+        let deltas = [(0.0, 3.0), (-SWIPE, 1.0)];
+        assert_eq!(
+            steps(&deltas, |_| true),
+            [Step::Pass, Step::Go { back: true }, Step::Take]
         );
     }
 
