@@ -82,7 +82,9 @@ anywhere, in comments, strings or prose; the targets of Markdown's links and
 HTML's `href` and `src`; words that are paths to files that are there, from the
 file's folder, the project's or `~`, such as `docs/guide.md` or
 `src/main.rs:12:5`; and the links a file's servers find, such as C's includes.
-Ctrl+click follows one: a file opens in a tab, at the line given, if any, and
+Ctrl+click follows one: a file opens in a tab, at the line given, if any, or
+the heading, as `#getting-started` names "Getting Started" in Markdown, as
+GitHub has it, or an HTML element's `id`, in that file or the same one; and
 anything else, such as a web page, a folder or a PDF, in the app the system has
 for it. With Ctrl held, the link under the pointer is coloured.
 

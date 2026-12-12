@@ -16,15 +16,45 @@ const MAX_PATH: usize = 1024;
 pub enum Target {
     /// An address for the system to open, such as a web page's.
     Uri(String),
-    /// A path, relative, absolute or from `~`, with the line and column given
-    /// with it, if any. `named` says whether a link names it as its target,
-    /// as Markdown's do, rather than its only looking like a path.
+    /// A path, relative, absolute or from `~`, and the place in the file
+    /// given with it. `named` says whether a link names it as its target, as
+    /// Markdown's do, rather than its only looking like a path.
     Path {
         path: String,
-        line: Option<u32>,
-        column: Option<u32>,
+        place: Place,
         named: bool,
     },
+    /// A place in the same file, by its fragment, such as a heading's
+    /// `install` or a line's `L12`.
+    Here(String),
+}
+
+/// A place in a file that a link gives: a line, and a column on it, or an
+/// anchor, such as a heading's, or neither, for the file's start.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Place {
+    pub line: Option<u32>,
+    pub column: Option<u32>,
+    pub anchor: Option<String>,
+}
+
+impl Place {
+    /// The place that `fragment`, what follows a link's `#`, gives: a line,
+    /// as `L12` or `12,5`, or else an anchor, if there is one.
+    pub fn from_fragment(fragment: &str) -> Self {
+        match fragment_line(fragment) {
+            (Some(line), column) => Self {
+                line: Some(line),
+                column,
+                anchor: None,
+            },
+            _ => Self {
+                anchor: (!fragment.is_empty())
+                    .then(|| percent_decoded(fragment).unwrap_or_else(|| fragment.to_owned())),
+                ..Self::default()
+            },
+        }
+    }
 }
 
 /// A link: where it is in the line, in bytes, and where it goes.
@@ -243,22 +273,23 @@ fn quoted(line: &str, start: usize) -> Option<Range<usize>> {
     (end > 0).then_some(start + 1..start + 1 + end)
 }
 
-/// Where `text`, a link's target, goes, if it is a path: not an address,
-/// which [`addresses`] finds if it is one to open, nor a place in the same
-/// file.
+/// Where `text`, a link's target, goes, if it is a path, with the place in
+/// the file it gives, or a place in the same file: not an address, which
+/// [`addresses`] finds if it is one to open.
 fn named_target(text: &str) -> Option<Target> {
     let text = text.trim();
-    if text.is_empty() || text.starts_with('#') || text.starts_with("//") || has_scheme(text) {
+    if text.is_empty() || text.starts_with("//") || has_scheme(text) {
         return None;
+    }
+    if let Some(fragment) = text.strip_prefix('#') {
+        return (!fragment.is_empty()).then(|| Target::Here(fragment.to_owned()));
     }
     let (path, fragment) = text.split_once('#').unwrap_or((text, ""));
     let path = path.split_once('?').map_or(path, |(path, _)| path);
     let path = percent_decoded(path)?;
-    let (line, column) = fragment_line(fragment);
-    (!path.is_empty()).then_some(Target::Path {
+    (!path.is_empty()).then(|| Target::Path {
         path,
-        line,
-        column,
+        place: Place::from_fragment(fragment),
         named: true,
     })
 }
@@ -280,7 +311,7 @@ fn has_scheme(text: &str) -> bool {
 
 /// The line and column that a fragment such as `L12` or `12,5` gives, as
 /// GitHub's and editors' links do.
-pub(super) fn fragment_line(fragment: &str) -> (Option<u32>, Option<u32>) {
+fn fragment_line(fragment: &str) -> (Option<u32>, Option<u32>) {
     let fragment = fragment.strip_prefix('L').unwrap_or(fragment);
     let fragment = fragment
         .split_once('-')
@@ -363,9 +394,16 @@ fn word_target(word: &str) -> Option<Target> {
     if word.contains("://") || word.contains("::") || word.starts_with("//") {
         return None;
     }
-    let (word, (line, column)) = match word.split_once('#') {
-        Some((path, fragment)) => (path, fragment_line(fragment)),
-        None => line_after(word),
+    let (word, place) = if let Some((path, fragment)) = word.split_once('#') {
+        (path, Place::from_fragment(fragment))
+    } else {
+        let (word, (line, column)) = line_after(word);
+        let place = Place {
+            line,
+            column,
+            anchor: None,
+        };
+        (word, place)
     };
     // What is left with a colon is no path, such as a time or a key.
     if word.contains(':') || word.contains('#') || !looks_like_path(word) {
@@ -373,8 +411,7 @@ fn word_target(word: &str) -> Option<Target> {
     }
     Some(Target::Path {
         path: word.to_owned(),
-        line,
-        column,
+        place,
         named: false,
     })
 }
@@ -421,7 +458,7 @@ fn looks_like_path(word: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{Found, Target, find};
+    use super::{Found, Place, Target, find};
 
     /// The text of each link found in `line`, and where it goes.
     fn links(line: &str) -> Vec<(&str, Target)> {
@@ -437,9 +474,23 @@ mod tests {
     fn path(path: &str, line: Option<u32>, column: Option<u32>, named: bool) -> Target {
         Target::Path {
             path: path.to_owned(),
-            line,
-            column,
+            place: Place {
+                line,
+                column,
+                anchor: None,
+            },
             named,
+        }
+    }
+
+    fn heading(path: &str, anchor: &str) -> Target {
+        Target::Path {
+            path: path.to_owned(),
+            place: Place {
+                anchor: Some(anchor.to_owned()),
+                ..Place::default()
+            },
+            named: true,
         }
     }
 
@@ -477,10 +528,7 @@ mod tests {
         assert_eq!(
             links("[the guide](docs/guide.md#install) and [c](https://c.org)"),
             [
-                (
-                    "docs/guide.md#install",
-                    path("docs/guide.md", None, None, true)
-                ),
+                ("docs/guide.md#install", heading("docs/guide.md", "install")),
                 ("https://c.org", uri("https://c.org")),
             ]
         );
@@ -503,7 +551,13 @@ mod tests {
             links("background: url(img/bg.png);"),
             [("img/bg.png", path("img/bg.png", None, None, true))]
         );
-        assert_eq!(links("[top](#top) [js](javascript:void(0))"), []);
+        assert_eq!(
+            links("[top](#top) [js](javascript:void(0)) [x](a.md#caf%C3%A9)"),
+            [
+                ("#top", Target::Here("top".to_owned())),
+                ("a.md#caf%C3%A9", heading("a.md", "café")),
+            ]
+        );
         assert_eq!(
             links("[code](src/main.rs#L12)")[0].1,
             path("src/main.rs", Some(12), None, true)

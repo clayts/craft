@@ -7,6 +7,7 @@
 //! and anything else, such as a web page or a folder, in the app the system
 //! has for it.
 
+mod anchor;
 mod scan;
 
 use std::cell::{Cell, RefCell};
@@ -24,7 +25,7 @@ use crate::editor::{Editor, iter_at, iter_at_point, line_end};
 use crate::lsp::Document;
 use crate::ui::{Latest, Timer};
 use crate::window::Window;
-use scan::Target;
+use scan::{Place, Target};
 
 /// How long the text stays put, unchanged and unscrolled, before the links in
 /// view are found anew.
@@ -54,8 +55,10 @@ struct Served {
 enum Destination {
     /// An address for the system to open.
     Uri(String),
-    /// A file or folder, with the line and column to go to, if given.
-    Path(PathBuf, Option<u32>, Option<u32>),
+    /// A file or folder, with the place in it to go to.
+    Path(PathBuf, Place),
+    /// A place in the same file, by its fragment.
+    Here(String),
     /// Where a server's link goes, once it says.
     Served(DocumentLink, Weak<Document>),
 }
@@ -454,15 +457,11 @@ impl Finder {
         for found in scan::find(&text, text.len() <= MAX_PATH_LINE) {
             let destination = match found.target {
                 Target::Uri(uri) => Destination::Uri(uri),
-                Target::Path {
-                    path,
-                    line,
-                    column,
-                    named,
-                } => match self.resolve(&path, named) {
-                    Some(path) => Destination::Path(path, line, column),
+                Target::Path { path, place, named } => match self.resolve(&path, named) {
+                    Some(path) => Destination::Path(path, place),
                     None => continue,
                 },
+                Target::Here(fragment) => Destination::Here(fragment),
             };
             let at = |byte: usize| {
                 let mut iter = *line;
@@ -519,6 +518,10 @@ pub fn follow_at(editor: &Editor, iter: &gtk::TextIter) -> bool {
     let Some(link) = editor.links().and_then(|links| links.at(iter)) else {
         return false;
     };
+    if let Destination::Here(fragment) = &link.destination {
+        go_to(editor, &Place::from_fragment(fragment));
+        return true;
+    }
     let Some(win) = editor
         .ancestor(Window::static_type())
         .and_downcast::<Window>()
@@ -554,10 +557,7 @@ fn served_destination(uri: &str) -> Destination {
     let (address, fragment) = uri.split_once('#').unwrap_or((uri, ""));
     let file = gio::File::for_uri(address);
     match file.path().filter(|_| file.has_uri_scheme("file")) {
-        Some(path) => {
-            let (line, column) = scan::fragment_line(fragment);
-            Destination::Path(path, line, column)
-        }
+        Some(path) => Destination::Path(path, Place::from_fragment(fragment)),
         None => Destination::Uri(uri.to_owned()),
     }
 }
@@ -570,26 +570,17 @@ async fn follow(win: &glib::WeakRef<Window>, destination: Destination) {
         Destination::Uri(uri) => {
             let file = gio::File::for_uri(&uri);
             match file.path().filter(|_| file.has_uri_scheme("file")) {
-                Some(path) => Destination::Path(path, None, None),
+                Some(path) => Destination::Path(path, Place::default()),
                 None => Destination::Uri(uri),
             }
         }
         destination => destination,
     };
     let (uri, file) = match destination {
-        Destination::Path(path, line, column) if !path.is_dir() && shows(&path) => {
+        Destination::Path(path, place) if !path.is_dir() && shows(&path) => {
             let file = gio::File::for_path(&path);
-            if let Some(editor) = Window::visit(win, file).await
-                && let Some(line) = line
-            {
-                #[expect(clippy::cast_possible_wrap, reason = "lines fit")]
-                let (line, column) = (
-                    line as i32 - 1,
-                    column.map_or(0, |column| column as i32 - 1),
-                );
-                let iter = iter_at(&editor.buffer(), line, column);
-                editor.reveal(&iter, &iter);
-                editor.grab_focus();
+            if let Some(editor) = Window::visit(win, file).await {
+                go_to(&editor, &place);
             }
             return;
         }
@@ -598,7 +589,9 @@ async fn follow(win: &glib::WeakRef<Window>, destination: Destination) {
             (file.uri().into(), Some(file))
         }
         Destination::Uri(uri) => (uri, None),
-        Destination::Served(..) => unreachable!("served links are given their destination first"),
+        Destination::Served(..) | Destination::Here(_) => {
+            unreachable!("served links are given their destination first, and here is no further")
+        }
     };
     let Some(window) = win.upgrade() else {
         return;
@@ -613,6 +606,39 @@ async fn follow(win: &glib::WeakRef<Window>, destination: Destination) {
         let what = file.map_or(uri, |file| crate::ui::display_name(&file));
         window.toast(&format!("Could not open “{what}”: {}", err.message()));
     }
+}
+
+/// Goes to `place` in `editor`: its line and column, or the line its anchor
+/// names, such as a Markdown heading's, saying so if none does.
+fn go_to(editor: &Editor, place: &Place) {
+    let buffer = editor.buffer();
+    let line = if let Some(line) = place.line {
+        line.saturating_sub(1)
+    } else if let Some(anchor) = &place.anchor {
+        let text = buffer.text(&buffer.start_iter(), &buffer.end_iter(), true);
+        let markdown = editor.language().as_deref() == Some("markdown");
+        let found = anchor::line_of(&text, anchor, markdown);
+        let Some(line) = found.and_then(|line| u32::try_from(line).ok()) else {
+            if let Some(win) = editor
+                .ancestor(Window::static_type())
+                .and_downcast::<Window>()
+            {
+                win.toast(&format!("No heading “{anchor}” found"));
+            }
+            return;
+        };
+        line
+    } else {
+        return;
+    };
+    #[expect(clippy::cast_possible_wrap, reason = "lines fit")]
+    let (line, column) = (
+        line as i32,
+        place.column.map_or(0, |column| column as i32 - 1),
+    );
+    let iter = iter_at(&buffer, line, column);
+    editor.reveal(&iter, &iter);
+    editor.grab_focus();
 }
 
 /// Whether Craft shows the file at `path` itself: text, or an image, or what
