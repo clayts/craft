@@ -468,6 +468,9 @@ const BY_START: &[(&str, &str)] = &[
     ("requirements.txt", "text-makefile-symbolic"),
     ("go.mod", "text-makefile-symbolic"),
     ("wscript", "text-makefile-symbolic"),
+    // direnv's, such as `.envrc.local` beside an `.envrc`, which are shell
+    // scripts, as the editor takes them.
+    (".envrc", "text-x-script-symbolic"),
 ];
 
 /// Builder's icons for files by their whole names, and by their endings,
@@ -477,6 +480,8 @@ const BY_NAME: &[(&str, &str)] = &[
     (".gitattributes", "builder-vcs-git-symbolic"),
     (".gitmodules", "builder-vcs-git-symbolic"),
     (".editorconfig", "format-indent-more-symbolic"),
+    // direnv's, which are shell scripts, as the editor takes them.
+    ("direnvrc", "text-x-script-symbolic"),
     // Lock files, whatever is in them, as GtkSourceView takes every
     // `.lock` file for TOML.
     ("package-lock.json", "craft-lock-symbolic"),

@@ -1115,12 +1115,24 @@ fn starts_as_object(text: &str) -> bool {
     text.trim_start().starts_with('{')
 }
 
-/// The language of a file named `name` holding `text`. `GtkSourceView` takes
-/// every `.lock` file for TOML, as Cargo's are, but those starting as JSON
-/// objects, such as Nix flakes', are JSON.
+/// Whether a file named `name` is one of direnv's, which are Bash: an
+/// `.envrc`, one beside it such as `.envrc.local`, or a `direnvrc`.
+fn is_direnv(name: &std::path::Path) -> bool {
+    name.to_str()
+        .is_some_and(|name| name == ".envrc" || name.starts_with(".envrc.") || name == "direnvrc")
+}
+
+/// The language of a file named `name` holding `text`. Neither GIO nor
+/// `GtkSourceView` knows direnv's files by name, and GIO takes any file
+/// starting with `use`, as `use flake` does, for Rust, so those are shell
+/// scripts. `GtkSourceView` takes every `.lock` file for TOML, as Cargo's
+/// are, but those starting as JSON objects, such as Nix flakes', are JSON.
 fn guess_language(name: Option<&std::path::Path>, text: &str) -> Option<sourceview::Language> {
-    let (content_type, _) = gio::content_type_guess(name, text.as_bytes());
     let languages = sourceview::LanguageManager::default();
+    if name.is_some_and(is_direnv) {
+        return languages.language("sh");
+    }
+    let (content_type, _) = gio::content_type_guess(name, text.as_bytes());
     let language = languages.guess_language(name, Some(&content_type));
     if language
         .as_ref()
@@ -1319,7 +1331,7 @@ mod tests {
     use adw::prelude::*;
     use gtk::{gio, glib};
 
-    use super::{UNTITLED, starts_as_object, with_crlf};
+    use super::{UNTITLED, is_direnv, starts_as_object, with_crlf};
 
     #[test]
     fn untitled_files_keep_their_names() {
@@ -1340,6 +1352,16 @@ mod tests {
         ));
         assert!(!starts_as_object("[[package]]\nname = \"a\"\n"));
         assert!(!starts_as_object(""));
+    }
+
+    #[test]
+    fn direnv_files_are_known_by_name() {
+        for name in [".envrc", ".envrc.local", "direnvrc"] {
+            assert!(is_direnv(std::path::Path::new(name)), "{name}");
+        }
+        for name in ["envrc", ".envrc~", "main.rs", ".env"] {
+            assert!(!is_direnv(std::path::Path::new(name)), "{name}");
+        }
     }
 
     #[test]
