@@ -201,6 +201,24 @@ banner.changed > revealer > widget {
     transparent 10px, transparent 20px);
 }
 
+/* Without the toggles, as there is only the find page, the sidebar's header
+   bar keeps no space of its own, so that the page is as far from the
+   sidebar's top as from its sides, but for any window buttons on it, which
+   are as far from the top as the toggles would be. With the toggles, it is as
+   tall as the header bar beside it. */
+headerbar.bare {
+  min-height: 0;
+}
+
+headerbar.bare > windowhandle > box {
+  padding-top: 0;
+  padding-bottom: 0;
+}
+
+headerbar.bare windowcontrols {
+  margin-top: 6px;
+}
+
 /* The cursor's line and character, in an editor's bottom right corner as the
    cursor moves: small, faint and on the view's own colour, so that it stays
    out of the way of the text beneath. Its digits are as wide as each other,
