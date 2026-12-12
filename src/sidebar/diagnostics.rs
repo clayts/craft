@@ -1,7 +1,7 @@
 //! The sidebar's page of what language servers find wrong, listed under each
 //! file in the order it comes, below what the servers say of themselves: the
-//! work they are at, and their failures. Its button counts the errors, the
-//! failures among them.
+//! work they are at, and their failures. Its button counts the problems of
+//! the most severe kind found, the failures among the errors.
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -40,6 +40,30 @@ struct Problem {
 
 type Row = listing::Row<Problem>;
 
+/// How many problems are found of each severity, the most severe first:
+/// errors, warnings, information and hints.
+pub type Severities = [usize; 4];
+
+/// Where problems of `severity` are counted in [`Severities`]: any not known
+/// as hints, as their underlines show them.
+fn rank(severity: DiagnosticSeverity) -> usize {
+    match severity {
+        DiagnosticSeverity::ERROR => 0,
+        DiagnosticSeverity::WARNING => 1,
+        DiagnosticSeverity::INFORMATION => 2,
+        _ => 3,
+    }
+}
+
+/// How many of `problems` there are of each severity.
+fn severities(problems: &[Problem]) -> Severities {
+    let mut counts = Severities::default();
+    for problem in problems {
+        counts[rank(problem.severity)] += 1;
+    }
+    counts
+}
+
 /// What each server finds wrong in a file, by the server's name.
 type Found = BTreeMap<String, Vec<Problem>>;
 
@@ -52,8 +76,8 @@ pub struct Diagnostics {
     rows: gio::ListStore,
     /// What is found wrong in each file, by the file's URI.
     files: RefCell<BTreeMap<String, Found>>,
-    /// How many errors are found, in all.
-    errors: Cell<usize>,
+    /// How many problems are found of each severity, in all.
+    found: Cell<Severities>,
 }
 
 impl Default for Diagnostics {
@@ -117,7 +141,7 @@ impl Default for Diagnostics {
             notices,
             rows,
             files: RefCell::default(),
-            errors: Cell::new(0),
+            found: Cell::default(),
         }
     }
 }
@@ -132,9 +156,12 @@ impl Diagnostics {
         &self.notices
     }
 
-    /// How many errors are found, in all, with the servers' failures.
-    pub fn errors(&self) -> usize {
-        self.errors.get() + self.notices.errors()
+    /// How many problems are found of each severity, in all, the servers'
+    /// failures among the errors.
+    pub fn severities(&self) -> Severities {
+        let mut found = self.found.get();
+        found[0] += self.notices.errors();
+        found
     }
 
     /// Lists what `server` finds wrong in `file` now, its positions in
@@ -163,14 +190,13 @@ impl Diagnostics {
             // Servers often say the same again.
             return false;
         }
-        let errors = |problems: &[Problem]| {
-            (problems.iter())
-                .filter(|problem| problem.severity == DiagnosticSeverity::ERROR)
-                .count()
-        };
-        let gone = before.map_or(0, |before| errors(before));
-        self.errors
-            .set(self.errors.get() - gone + errors(&problems));
+        let gone = before.map_or_else(Severities::default, |before| severities(before));
+        let now = severities(&problems);
+        let mut found = self.found.get();
+        for (rank, count) in found.iter_mut().enumerate() {
+            *count = *count - gone[rank] + now[rank];
+        }
+        self.found.set(found);
         let index: usize = files
             .range(..uri.clone())
             .map(|(_, found)| rows_of(found))

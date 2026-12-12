@@ -313,8 +313,6 @@ pub struct Colors {
     pub cursor_position_background: Option<Shaded<Color>>,
     /// The stripes across the banner saying that a file has changed.
     pub changed_stripes: Option<Shaded<Color>>,
-    /// The count of errors, on the colour of errors.
-    pub error_count: Option<Shaded<Color>>,
     /// Under links, and over the one to follow.
     pub link: Option<Shaded<Color>>,
     /// The colours of diffs.
@@ -323,6 +321,26 @@ pub struct Colors {
     /// The colours that underline what servers find wrong.
     #[serde(default)]
     pub underlines: Underlines,
+    /// The colours of the counts over the sidebar's buttons.
+    #[serde(default)]
+    pub badges: Badges,
+}
+
+/// The colours of each kind of count over the sidebar's buttons, and of its
+/// text, in light and dark, where set.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Badges {
+    pub error: Option<Shaded<Color>>,
+    pub error_text: Option<Shaded<Color>>,
+    pub warning: Option<Shaded<Color>>,
+    pub warning_text: Option<Shaded<Color>>,
+    pub information: Option<Shaded<Color>>,
+    pub information_text: Option<Shaded<Color>>,
+    pub hint: Option<Shaded<Color>>,
+    pub hint_text: Option<Shaded<Color>>,
+    pub changes: Option<Shaded<Color>>,
+    pub changes_text: Option<Shaded<Color>>,
 }
 
 /// The colours of diffs, in light and dark, where set.

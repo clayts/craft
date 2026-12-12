@@ -88,8 +88,6 @@ namespace = { color = { light = "#986a44", dark = "#cdab8f" } }
 # cursor_position_background = "…"
 # The stripes across the banner saying a file has changed.
 # changed_stripes = "…"
-# The count of errors, on the colour of errors.
-# error_count = "…"
 # Under links, such as web addresses and paths to files, and over the one
 # Ctrl+click follows, under the pointer with Ctrl held: the accent colour if
 # unset.
@@ -105,6 +103,23 @@ namespace = { color = { light = "#986a44", dark = "#cdab8f" } }
 # Text of hunk headers, and the rule after each.
 # hunk = "…"
 # rule = "…"
+
+# The counts over the sidebar's buttons: of problems, on the colour that
+# underlines them, and of files changed, on the accent colour, if unset; and
+# their text, in each's _text, black or white to show clearly if unset. The
+# Diagnostics button counts the most severe problems found, and the button
+# that shows the sidebar repeats the most pressing count of its buttons.
+[theme.colors.badges]
+# error = "…"
+# error_text = "…"
+# warning = "…"
+# warning_text = "…"
+# information = "…"
+# information_text = "…"
+# hint = "…"
+# hint_text = "…"
+# changes = "…"
+# changes_text = "…"
 
 # The colours that underline problems, the scheme's if unset.
 [theme.colors.underlines]

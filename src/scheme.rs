@@ -368,19 +368,57 @@ impl Underlines {
     }
 
     /// Named colours for style sheets: `problem_error`, `problem_warning`,
-    /// `problem_information` and `problem_hint`, and `problem_error_text`
-    /// for text on the colour of errors, `text` if set, or else one that
-    /// shows clearly on it.
-    fn css(&self, text: Option<gdk::RGBA>) -> String {
+    /// `problem_information` and `problem_hint`.
+    fn css(&self) -> String {
         let mut css = String::new();
-        let mut define = |name: &str, color: gdk::RGBA| {
+        for (name, color) in [
+            ("error", self.error),
+            ("warning", self.warning),
+            ("information", self.information),
+            ("hint", self.hint),
+        ] {
             let _ = writeln!(css, "@define-color problem_{name} {};", color.to_str());
+        }
+        css
+    }
+
+    /// Named colours for style sheets, for the counts over the sidebar's
+    /// buttons, in the `dark` style or the light: `badge_` and each kind's
+    /// name, `error`, `warning`, `information`, `hint` and `changes`, and
+    /// that and `_text` for their text. Each is as `set` gives it, or else
+    /// the colour that underlines problems of its kind, or the accent
+    /// colour for changes, with text that shows clearly on it.
+    fn badges_css(&self, set: &config::Badges, dark: bool) -> String {
+        let mut css = String::new();
+        let mut define = |name: &str, color: &str| {
+            let _ = writeln!(css, "@define-color badge_{name} {color};");
         };
-        define("error", self.error);
-        define("warning", self.warning);
-        define("information", self.information);
-        define("hint", self.hint);
-        define("error_text", text.unwrap_or_else(|| text_on(self.error)));
+        let problems = [
+            ("error", &set.error, &set.error_text, self.error),
+            ("warning", &set.warning, &set.warning_text, self.warning),
+            (
+                "information",
+                &set.information,
+                &set.information_text,
+                self.information,
+            ),
+            ("hint", &set.hint, &set.hint_text, self.hint),
+        ];
+        for (name, color, text, own) in problems {
+            let color = config::color(color.as_ref(), dark).unwrap_or(own);
+            let text = config::color(text.as_ref(), dark).unwrap_or_else(|| text_on(color));
+            define(name, &color.to_str());
+            define(&format!("{name}_text"), &text.to_str());
+        }
+        let changes = config::color(set.changes.as_ref(), dark);
+        let text = config::color(set.changes_text.as_ref(), dark).or(changes.map(text_on));
+        let changes = changes.map(|color| color.to_str());
+        let text = text.map(|color| color.to_str());
+        define("changes", changes.as_deref().unwrap_or("@accent_bg_color"));
+        define(
+            "changes_text",
+            text.as_deref().unwrap_or("@accent_fg_color"),
+        );
         css
     }
 
@@ -443,15 +481,16 @@ fn own_css(set: &config::Colors, dark: bool) -> String {
 
 /// Has `display`'s widgets show problems in the colours that underline them,
 /// and Craft's own colours as the configuration sets them, in light and dark
-/// styles, as `style.css` asks with the colours [`Underlines::css`] and
-/// [`own_css`] name.
+/// styles, as `style.css` asks with the colours [`Underlines::css`],
+/// [`Underlines::badges_css`] and [`own_css`] name.
 pub fn provide_colors(display: &gdk::Display) {
     let provider = gtk::CssProvider::new();
     let load = move |provider: &gtk::CssProvider| {
         let set = &config::get().theme.colors;
         let dark = adw::StyleManager::default().is_dark();
-        let text = config::color(set.error_count.as_ref(), dark);
-        let css = Underlines::current().css(text) + &own_css(set, dark);
+        let underlines = Underlines::current();
+        let css =
+            underlines.css() + &underlines.badges_css(&set.badges, dark) + &own_css(set, dark);
         provider.load_from_string(&css);
     };
     load(&provider);
@@ -549,6 +588,33 @@ mod tests {
             let css = own_css(&set, dark) + include_str!("style.css");
             provider.load_from_string(&css);
             assert_eq!(*errors.borrow(), Vec::<String>::new());
+        }
+    }
+
+    #[test]
+    fn badges_are_set_or_underlines_colours() {
+        let underlines = Underlines::new(&config::Underlines::default(), None, false);
+        let none = underlines.badges_css(&config::Badges::default(), false);
+        let error = ERROR.to_str();
+        assert!(none.contains(&format!("@define-color badge_error {error};")));
+        assert!(none.contains("@define-color badge_error_text rgb(255,255,255);"));
+        assert!(none.contains("@define-color badge_changes @accent_bg_color;"));
+        assert!(none.contains("@define-color badge_changes_text @accent_fg_color;"));
+        let set: config::Badges = serde_json::from_str(
+            r#"{ "warning": "white", "hint_text": { "dark": "red" }, "changes": "black" }"#,
+        )
+        .unwrap();
+        let dark = underlines.badges_css(&set, true);
+        assert!(dark.contains("@define-color badge_warning rgb(255,255,255);"));
+        assert!(dark.contains("@define-color badge_warning_text rgba(0,0,0,0.8);"));
+        assert!(dark.contains("@define-color badge_hint_text rgb(255,0,0);"));
+        assert!(dark.contains("@define-color badge_changes rgb(0,0,0);"));
+        assert!(dark.contains("@define-color badge_changes_text rgb(255,255,255);"));
+        // Each named is in the style sheet.
+        let style = include_str!("style.css");
+        for line in none.lines() {
+            let name = line.split(' ').nth(1).unwrap();
+            assert!(style.contains(&format!("@{name};")), "{name}");
         }
     }
 

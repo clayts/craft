@@ -84,11 +84,14 @@ list.navigation-sidebar.branches {
   color: @problem_hint;
 }
 
-/* How many errors are found, on the Diagnostics button, and how many files
-   have changed, on the Git button: a small dot over the button's corner,
-   round for one digit and a pill for more, in the colour of errors, or the
-   accent colour. Its text sits half a pixel lower than a label's would, as
-   digits, rising from the baseline, would otherwise sit high. */
+/* How many problems are found, of the most severe kind, on the Diagnostics
+   button, and how many files have changed, on the Git button, and the most
+   pressing of those on the button that shows the sidebar: a small dot over
+   the button's corner, round for one digit and a pill for more, in the colour
+   of that kind of problem, or of changes, which Craft names as the
+   configuration or the colour scheme gives it. Its text sits half a pixel
+   lower than a label's would, as digits, rising from the baseline, would
+   otherwise sit high. */
 .badge {
   font-size: 9px;
   font-weight: bold;
@@ -98,14 +101,29 @@ list.navigation-sidebar.branches {
   border-radius: 6px;
 }
 
-.badge.errors {
-  background-color: @problem_error;
-  color: @problem_error_text;
+.badge.error {
+  background-color: @badge_error;
+  color: @badge_error_text;
+}
+
+.badge.warning {
+  background-color: @badge_warning;
+  color: @badge_warning_text;
+}
+
+.badge.information {
+  background-color: @badge_information;
+  color: @badge_information_text;
+}
+
+.badge.hint {
+  background-color: @badge_hint;
+  color: @badge_hint_text;
 }
 
 .badge.changes {
-  background-color: @accent_bg_color;
-  color: @accent_fg_color;
+  background-color: @badge_changes;
+  color: @badge_changes_text;
 }
 
 /* The completion popup is coloured as a hover is: grey, a quarter of its

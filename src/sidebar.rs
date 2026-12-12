@@ -14,6 +14,8 @@ use std::rc::Rc;
 use adw::prelude::*;
 use gtk::{gdk, glib};
 
+use crate::sidebar::diagnostics::Severities;
+
 /// How narrow the sidebar can be dragged to be, in pixels.
 const MIN_WIDTH: f64 = 180.0;
 
@@ -35,6 +37,36 @@ pub const DIAGNOSTICS: &str = "diagnostics";
 
 /// The Diagnostics toggle's icon, while servers are not at work.
 const DIAGNOSTICS_ICON: &str = "dialog-warning-symbolic";
+
+/// What a badge counts, the most pressing first: what servers find wrong, by
+/// severity, then files changed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Kind {
+    Error,
+    Warning,
+    Information,
+    Hint,
+    Changes,
+}
+
+impl Kind {
+    /// The kinds of problem, in the order [`Severities`] counts them.
+    const SEVERITIES: [Self; 4] = [Self::Error, Self::Warning, Self::Information, Self::Hint];
+
+    /// The badge's style class, which colours it.
+    fn class(self) -> &'static str {
+        match self {
+            Self::Error => "error",
+            Self::Warning => "warning",
+            Self::Information => "information",
+            Self::Hint => "hint",
+            Self::Changes => "changes",
+        }
+    }
+}
+
+/// What a badge shows: how many there are of a kind, if any.
+type Count = Option<(Kind, usize)>;
 
 #[derive(Clone)]
 pub struct Sidebar(Rc<Inner>);
@@ -59,12 +91,20 @@ struct Inner {
     /// Whether the toggles are being put in the group, which changes the
     /// active toggle without its being chosen.
     arranging: Cell<bool>,
-    /// How many errors are found, on the Diagnostics toggle.
-    errors: gtk::Label,
+    /// How many problems are found, of the most severe kind, on the
+    /// Diagnostics toggle.
+    problems: gtk::Label,
+    /// What [`Self::problems`] shows.
+    problem_count: Cell<Count>,
     /// The Diagnostics toggle's icon, or a spinner while servers are at work.
     activity: gtk::Stack,
     /// How many files have changed, on the Git toggle.
     changes: gtk::Label,
+    /// What [`Self::changes`] shows.
+    change_count: Cell<Count>,
+    /// The most pressing of the toggles' badges, repeated for the button
+    /// that shows the sidebar.
+    summary: gtk::Label,
     /// Whether only the find page showed the sidebar, which is to be hidden
     /// again as the page closes.
     revealed: Cell<bool>,
@@ -113,9 +153,12 @@ impl Sidebar {
             // Left out until a server runs.
             diagnosable: Cell::new(false),
             arranging: Cell::new(false),
-            errors: badge("errors"),
+            problems: badge(),
+            problem_count: Cell::new(None),
             activity: activity(),
-            changes: badge("changes"),
+            changes: badge(),
+            change_count: Cell::new(None),
+            summary: badge(),
             revealed: Cell::new(false),
         }));
         let inner = &sidebar.0;
@@ -250,9 +293,20 @@ impl Sidebar {
         }
     }
 
-    /// Shows how many `errors` are found on the Diagnostics toggle.
-    pub fn set_errors(&self, errors: usize) {
-        show_count(&self.0.errors, errors);
+    /// The most pressing of the toggles' badges, of those in the group, to
+    /// put over the button that shows the sidebar.
+    pub fn summary(&self) -> &gtk::Label {
+        &self.0.summary
+    }
+
+    /// Shows on the Diagnostics toggle how many problems are `found` of the
+    /// most severe kind, in its colour.
+    pub fn set_problems(&self, found: Severities) {
+        let inner = &self.0;
+        let count = (Kind::SEVERITIES.into_iter().zip(found)).find(|&(_, count)| count > 0);
+        show(&inner.problems, count);
+        inner.problem_count.set(count);
+        inner.summarize();
     }
 
     /// Shows a spinner in place of the Diagnostics toggle's icon while
@@ -264,7 +318,11 @@ impl Sidebar {
     /// Shows how many files have `changed`, as git's page lists them, on the
     /// Git toggle.
     pub fn set_changes(&self, changed: usize) {
-        show_count(&self.0.changes, changed);
+        let inner = &self.0;
+        let count = (changed > 0).then_some((Kind::Changes, changed));
+        show(&inner.changes, count);
+        inner.change_count.set(count);
+        inner.summarize();
     }
 }
 
@@ -296,6 +354,20 @@ impl Inner {
             self.header.remove_css_class("bare");
         }
         self.arranging.set(false);
+        self.summarize();
+    }
+
+    /// Repeats the most pressing badge of the toggles in the group on the
+    /// summary.
+    fn summarize(&self) {
+        let counts = [
+            self.problem_count.get().filter(|_| self.diagnosable.get()),
+            self.change_count.get().filter(|_| self.has_files.get()),
+        ];
+        show(
+            &self.summary,
+            counts.into_iter().flatten().min_by_key(|&(kind, _)| kind),
+        );
     }
 
     /// The toggle for the page `name`, with its `tooltip` and `icon`, and for
@@ -312,7 +384,7 @@ impl Inner {
                 if let Some(overlay) = self.activity.parent().and_downcast::<gtk::Overlay>() {
                     overlay.set_child(None::<&gtk::Widget>);
                 }
-                (&self.errors, self.activity.clone().upcast())
+                (&self.problems, self.activity.clone().upcast())
             }
             GIT => (
                 &self.changes,
@@ -361,21 +433,27 @@ fn padded<W: IsA<gtk::Widget>>(icon: W) -> W {
     icon
 }
 
-/// A badge, of the kind `class`, to show a count over a toggle's corner.
-fn badge(class: &str) -> gtk::Label {
+/// A badge, to show a count over a button's corner, hidden until there is
+/// one.
+fn badge() -> gtk::Label {
     gtk::Label::builder()
         .halign(gtk::Align::End)
         .valign(gtk::Align::Start)
         .visible(false)
         .can_target(false)
-        .css_classes(["badge", "numeric", class])
+        .css_classes(["badge", "numeric"])
         .build()
 }
 
-/// Shows `count` on `badge`, or hides it for none.
-fn show_count(badge: &gtk::Label, count: usize) {
+/// Shows `count` on `badge`, in the colour of its kind, or hides it for none.
+fn show(badge: &gtk::Label, count: Count) {
+    let Some((kind, count)) = count else {
+        badge.set_visible(false);
+        return;
+    };
     badge.set_label(&count.to_string());
-    badge.set_visible(count > 0);
+    badge.set_css_classes(&["badge", "numeric", kind.class()]);
+    badge.set_visible(true);
 }
 
 /// A handle along the sidebar's inner edge, dragged to resize the sidebar of

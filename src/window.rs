@@ -120,7 +120,7 @@ mod imp {
                     move |page| obj.choose_page(page)
                 ),
             );
-            content.add_top_bar(&self.header(sidebar.widget()));
+            content.add_top_bar(&self.header(&sidebar));
             self.toasts.set_child(Some(sidebar.widget()));
             self.sidebar
                 .set(sidebar)
@@ -233,7 +233,8 @@ mod imp {
 
         /// The header bar: a button showing or hiding the sidebar of
         /// `split_view`, a new-file button, the title and the main menu.
-        fn header(&self, split_view: &adw::OverlaySplitView) -> adw::HeaderBar {
+        fn header(&self, sidebar: &Sidebar) -> adw::HeaderBar {
+            let split_view = sidebar.widget();
             let button = &self.sidebar_button;
             button.set_icon_name("sidebar-show-symbolic");
             button.set_tooltip_text(Some("Toggle Sidebar"));
@@ -254,8 +255,16 @@ mod imp {
                 .menu_model(&main_menu())
                 .primary(true)
                 .build();
+            // With the most pressing of the sidebar's badges over its corner,
+            // shown as the button is.
+            let badged = gtk::Overlay::builder().child(button).build();
+            badged.add_overlay(sidebar.summary());
+            button
+                .bind_property("visible", &badged, "visible")
+                .sync_create()
+                .build();
             let header = adw::HeaderBar::builder().title_widget(&self.title).build();
-            header.pack_start(button);
+            header.pack_start(&badged);
             header.pack_start(&new_file);
             header.pack_end(&menu);
             header
@@ -1181,14 +1190,14 @@ impl Window {
         self.update_diagnostics();
     }
 
-    /// Shows how many errors are found on the Diagnostics toggle, and a
+    /// Shows how many problems are found on the Diagnostics toggle, and a
     /// spinner on it while its page lists servers at work, and the toggle
     /// only while a server runs or its page lists what servers say of
     /// themselves.
     fn update_diagnostics(&self) {
         let imp = self.imp();
         let sidebar = self.sidebar();
-        sidebar.set_errors(imp.diagnostics.errors());
+        sidebar.set_problems(imp.diagnostics.severities());
         sidebar.set_busy(imp.diagnostics.notices().busy());
         sidebar.set_diagnosable(imp.running.get() || !imp.diagnostics.notices().is_empty());
     }
