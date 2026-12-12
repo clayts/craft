@@ -77,23 +77,32 @@ Images, such as PNG, JPEG and SVG files, open as pictures to look at, scaled
 down to fit the tab, and shown anew as they change on disk. An SVG file opens as
 text where GTK cannot draw SVG.
 
+Links in the text are underlined in the accent colour: web and mail addresses
+anywhere, in comments, strings or prose; the targets of Markdown's links and
+HTML's `href` and `src`; words that are paths to files that are there, from the
+file's folder, the project's or `~`, such as `docs/guide.md` or
+`src/main.rs:12:5`; and the links a file's servers find, such as C's includes.
+Ctrl+click follows one: a file opens in a tab, at the line given, if any, and
+anything else, such as a web page, a folder or a PDF, in the app the system has
+for it. With Ctrl held, the link under the pointer is coloured.
+
 A file whose first line ends in CRLF is saved with CRLF on every line. In
 regular expression replacements, `\0` stands for the whole match, `\1` for its
 first group, and so on.
 
 Shortcuts that no menu shows:
 
-| Shortcut                          | Action                     |
-| --------------------------------- | -------------------------- |
-| F9                                | Show or hide the sidebar   |
-| Ctrl+N                            | New file                   |
-| Ctrl+W                            | Close tab                  |
-| Ctrl+Q                            | Quit                       |
-| Ctrl+click                        | Go to definition           |
-| Ctrl+/                            | Comment or uncomment       |
-| Ctrl+G, Ctrl+Shift+G              | Next, previous match       |
-| Ctrl+C, Ctrl+X, with no selection | Copy, cut the line         |
-| Alt+Shift+Right, Alt+Shift+Left   | Grow, shrink the selection |
+| Shortcut                          | Action                                |
+| --------------------------------- | ------------------------------------- |
+| F9                                | Show or hide the sidebar              |
+| Ctrl+N                            | New file                              |
+| Ctrl+W                            | Close tab                             |
+| Ctrl+Q                            | Quit                                  |
+| Ctrl+click                        | Follow link, or else go to definition |
+| Ctrl+/                            | Comment or uncomment                  |
+| Ctrl+G, Ctrl+Shift+G              | Next, previous match                  |
+| Ctrl+C, Ctrl+X, with no selection | Copy, cut the line                    |
+| Alt+Shift+Right, Alt+Shift+Left   | Grow, shrink the selection            |
 
 ## Languages
 

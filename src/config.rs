@@ -315,6 +315,8 @@ pub struct Colors {
     pub changed_stripes: Option<Shaded<Color>>,
     /// The count of errors, on the colour of errors.
     pub error_count: Option<Shaded<Color>>,
+    /// Under links, and over the one to follow.
+    pub link: Option<Shaded<Color>>,
     /// The colours of diffs.
     #[serde(default)]
     pub diff: DiffColors,

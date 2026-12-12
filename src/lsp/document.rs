@@ -12,27 +12,28 @@ use lsp_types::notification::{
     DidChangeTextDocument, DidCloseTextDocument, DidOpenTextDocument, DidSaveTextDocument,
 };
 use lsp_types::request::{
-    Completion, DocumentHighlightRequest, Formatting, GotoDefinition, GotoImplementation,
-    GotoTypeDefinition, HoverRequest, LinkedEditingRange, PrepareRenameRequest, RangeFormatting,
-    References, Rename, Request, ResolveCompletionItem, SelectionRangeRequest,
-    SignatureHelpRequest,
+    Completion, DocumentHighlightRequest, DocumentLinkRequest, DocumentLinkResolve, Formatting,
+    GotoDefinition, GotoImplementation, GotoTypeDefinition, HoverRequest, LinkedEditingRange,
+    PrepareRenameRequest, RangeFormatting, References, Rename, Request, ResolveCompletionItem,
+    SelectionRangeRequest, SignatureHelpRequest,
 };
 use lsp_types::{
     CodeActionProviderCapability, CompletionContext, CompletionItem, CompletionParams,
     CompletionResponse, Diagnostic, DiagnosticSeverity, DidChangeTextDocumentParams,
     DidCloseTextDocumentParams, DidOpenTextDocumentParams, DidSaveTextDocumentParams,
-    DocumentFormattingParams, DocumentHighlightParams, DocumentRangeFormattingParams,
-    FormattingOptions, GotoDefinitionParams, GotoDefinitionResponse, HoverContents, HoverParams,
-    HoverProviderCapability, ImplementationProviderCapability, LinkedEditingRangeParams,
-    LinkedEditingRangeServerCapabilities, LinkedEditingRanges, Location, MarkedString,
-    MarkupContent, MarkupKind, OneOf, PartialResultParams, Position, PrepareRenameResponse, Range,
-    ReferenceContext, ReferenceParams, RenameParams, SelectionRange, SelectionRangeParams,
-    SelectionRangeProviderCapability, ServerCapabilities, SignatureHelp, SignatureHelpContext,
-    SignatureHelpParams, SignatureHelpTriggerKind, TextDocumentContentChangeEvent,
-    TextDocumentIdentifier, TextDocumentItem, TextDocumentPositionParams,
-    TextDocumentSyncCapability, TextDocumentSyncKind, TextDocumentSyncOptions,
-    TextDocumentSyncSaveOptions, TextEdit, TypeDefinitionProviderCapability, Uri,
-    VersionedTextDocumentIdentifier, WorkDoneProgressParams, WorkspaceEdit,
+    DocumentFormattingParams, DocumentHighlightParams, DocumentLink, DocumentLinkParams,
+    DocumentRangeFormattingParams, FormattingOptions, GotoDefinitionParams, GotoDefinitionResponse,
+    HoverContents, HoverParams, HoverProviderCapability, ImplementationProviderCapability,
+    LinkedEditingRangeParams, LinkedEditingRangeServerCapabilities, LinkedEditingRanges, Location,
+    MarkedString, MarkupContent, MarkupKind, OneOf, PartialResultParams, Position,
+    PrepareRenameResponse, Range, ReferenceContext, ReferenceParams, RenameParams, SelectionRange,
+    SelectionRangeParams, SelectionRangeProviderCapability, ServerCapabilities, SignatureHelp,
+    SignatureHelpContext, SignatureHelpParams, SignatureHelpTriggerKind,
+    TextDocumentContentChangeEvent, TextDocumentIdentifier, TextDocumentItem,
+    TextDocumentPositionParams, TextDocumentSyncCapability, TextDocumentSyncKind,
+    TextDocumentSyncOptions, TextDocumentSyncSaveOptions, TextEdit,
+    TypeDefinitionProviderCapability, Uri, VersionedTextDocumentIdentifier, WorkDoneProgressParams,
+    WorkspaceEdit,
 };
 use sourceview::prelude::*;
 
@@ -346,6 +347,9 @@ impl Document {
             });
         self.rehighlight_all();
         self.pull();
+        if let Some(editor) = self.editor() {
+            editor.find_links();
+        }
     }
 
     /// Forgets the server's copy, which it lost by stopping.
@@ -354,6 +358,9 @@ impl Document {
         self.puller.clear();
         self.clear_diagnostics();
         self.rehighlight_all();
+        if let Some(editor) = self.editor() {
+            editor.find_links();
+        }
     }
 
     /// Whether the server gives diagnostics on request.
@@ -849,6 +856,44 @@ impl Document {
         }
     }
 
+    /// The links in the file, as the server finds them, each with where it
+    /// goes, if the server says before being asked, or none, if it cannot
+    /// say. They are for the text as it is now.
+    pub fn document_links(&self) -> impl Future<Output = Vec<DocumentLink>> + use<> {
+        let request =
+            (self.takes(finds_links)).then(|| (Rc::clone(&self.client), self.identifier()));
+        async move {
+            let Some((client, text_document)) = request else {
+                return Vec::new();
+            };
+            let found = client
+                .ask::<DocumentLinkRequest>(DocumentLinkParams {
+                    text_document,
+                    work_done_progress_params: WorkDoneProgressParams::default(),
+                    partial_result_params: PartialResultParams::default(),
+                })
+                .await;
+            found.ok().flatten().unwrap_or_default()
+        }
+    }
+
+    /// Where `link`, one the server found, goes: where it said, or else,
+    /// once asked, where it says, if it can.
+    pub fn link_target(&self, link: DocumentLink) -> impl Future<Output = Option<Uri>> + use<> {
+        let resolves = self.takes(|capabilities| {
+            (capabilities.document_link_provider.as_ref())
+                .and_then(|options| options.resolve_provider)
+                .unwrap_or(false)
+        });
+        let client = Rc::clone(&self.client);
+        async move {
+            if link.target.is_some() || !resolves {
+                return link.target;
+            }
+            client.ask::<DocumentLinkResolve>(link).await.ok()?.target
+        }
+    }
+
     /// The ranges around `iter` that make sense to select, the smallest
     /// first, each within the next, as the server says, or none, if it
     /// cannot say.
@@ -1159,6 +1204,12 @@ impl Document {
         self.takes(finds_uses)
     }
 
+    /// Whether the server finds the links in the file, with
+    /// [`document_links`](Self::document_links).
+    pub fn finds_links(&self) -> bool {
+        self.takes(finds_links)
+    }
+
     /// Whether the server finds where types are defined, with
     /// [`type_definitions`](Self::type_definitions).
     pub fn finds_type_definitions(&self) -> bool {
@@ -1410,6 +1461,11 @@ fn defines(capabilities: &ServerCapabilities) -> bool {
 /// Whether a server finds where in a file things are used.
 fn finds_uses(capabilities: &ServerCapabilities) -> bool {
     on(capabilities.document_highlight_provider.as_ref())
+}
+
+/// Whether a server finds the links in a file.
+fn finds_links(capabilities: &ServerCapabilities) -> bool {
+    capabilities.document_link_provider.is_some()
 }
 
 /// Whether a server finds where types are defined.

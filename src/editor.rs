@@ -5,6 +5,7 @@ pub mod code_actions;
 pub mod comment;
 pub mod hover;
 pub mod linked;
+pub mod links;
 pub mod selection;
 pub mod signature;
 pub mod uses;
@@ -111,6 +112,8 @@ mod imp {
         /// The selections that growing the selection went through, the
         /// first as it was before, the last as it is, for shrinking it back.
         pub(super) grown: RefCell<Vec<(i32, i32)>>,
+        /// The links in the text, shown and followed.
+        pub(super) links: OnceCell<Rc<crate::editor::links::Links>>,
     }
 
     #[glib::object_subclass]
@@ -213,6 +216,10 @@ mod imp {
             crate::editor::signature::attach(&obj);
             crate::editor::uses::attach(&obj);
             crate::editor::linked::attach(&obj);
+            let links = crate::editor::links::attach(&obj);
+            self.links
+                .set(links)
+                .unwrap_or_else(|_| unreachable!("links are attached once"));
             // Once the view is in its scrolled window, whose scrolling the
             // hover watches.
             Hover::new(&obj);
@@ -634,6 +641,19 @@ impl Editor {
     /// The identifier of the file's `GtkSourceView` language.
     pub fn language(&self) -> Option<glib::GString> {
         self.imp().buffer.language().map(|language| language.id())
+    }
+
+    /// The links in the text, once the editor is made.
+    pub fn links(&self) -> Option<Rc<crate::editor::links::Links>> {
+        self.imp().links.get().cloned()
+    }
+
+    /// Asks the file's servers for its links anew, as one has started or
+    /// stopped.
+    pub fn find_links(&self) {
+        if let Some(links) = self.imp().links.get() {
+            links.refresh();
+        }
     }
 
     /// Whether one of the file's servers finds definitions.
@@ -1200,17 +1220,26 @@ pub fn iter_at_point(view: &sourceview::View, x: f64, y: f64) -> Option<gtk::Tex
 
 /// Acts on a click at `x`, `y` in `view`: a right-click moves the cursor
 /// there, unless onto the selection, for the menu to act on; a Ctrl+click
-/// goes to the definition there.
+/// follows the link there, or else goes to the definition there.
 fn clicked(view: &sourceview::View, click: &gtk::GestureClick, x: f64, y: f64) {
     let button = click.current_button();
     let editor = view
         .ancestor(Editor::static_type())
         .and_downcast::<Editor>();
+    let control = button == gdk::BUTTON_PRIMARY
+        && (click.current_event_state()).contains(gdk::ModifierType::CONTROL_MASK);
+    if control
+        && let Some(editor) = &editor
+        && let Some(iter) = iter_at_point(view, x, y)
+        && crate::editor::links::follow_at(editor, &iter)
+    {
+        click.set_state(gtk::EventSequenceState::Claimed);
+        view.completion().hide();
+        return;
+    }
     // Ctrl+click is a click as any other where its server finds no
     // definitions.
-    let definition = button == gdk::BUTTON_PRIMARY
-        && (click.current_event_state()).contains(gdk::ModifierType::CONTROL_MASK)
-        && editor.as_ref().is_some_and(Editor::finds_definitions);
+    let definition = control && editor.as_ref().is_some_and(Editor::finds_definitions);
     if button != gdk::BUTTON_SECONDARY && !definition {
         return;
     }

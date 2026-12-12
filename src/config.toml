@@ -90,6 +90,10 @@ namespace = { color = { light = "#986a44", dark = "#cdab8f" } }
 # changed_stripes = "…"
 # The count of errors, on the colour of errors.
 # error_count = "…"
+# Under links, such as web addresses and paths to files, and over the one
+# Ctrl+click follows, under the pointer with Ctrl held: the accent colour if
+# unset.
+# link = "…"
 
 # The colours of diffs.
 [theme.colors.diff]
