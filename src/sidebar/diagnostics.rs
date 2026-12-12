@@ -14,7 +14,7 @@ use crate::lsp::{self, Encoding, code_spans};
 use crate::sidebar::listing::{self, list_item};
 use crate::sidebar::notices::{Notice, Notices};
 use crate::ui::{details, menu_on_click};
-use crate::window::Window;
+use crate::window::{Window, history};
 
 /// The most lines of a problem's message that its row shows, the rest left to
 /// its tooltip.
@@ -521,6 +521,7 @@ fn go_to(list: &gtk::ListView, position: u32) {
         Row::File { file, .. } => (file.clone(), None),
         Row::Found { file, found } => (file.clone(), Some(found.clone())),
     };
+    history::leave(&window);
     glib::spawn_future_local(async move {
         let Some(editor) = Window::visit(&window.downgrade(), file).await else {
             return;

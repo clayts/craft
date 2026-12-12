@@ -21,7 +21,7 @@ use sourceview::prelude::*;
 use crate::editor::{Editor, iter_at};
 use crate::sidebar::listing::{self, list_item};
 use crate::ui::calls;
-use crate::window::Window;
+use crate::window::{Window, history};
 pub use places::Kind;
 use scan::{Found, Hit, Query};
 
@@ -936,6 +936,10 @@ impl Search {
         // Keeping the tab the places are of, should it be only looked at, as
         // they are found anew from it.
         let keep = self.has_places();
+        // Where the list was gone from, unless only stepping through it.
+        if focus {
+            history::leave(&window);
+        }
         glib::spawn_future_local(async move {
             let window = window.downgrade();
             let editor = if keep {

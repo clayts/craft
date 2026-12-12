@@ -3,6 +3,7 @@
 
 pub mod edits;
 pub mod goto;
+pub mod history;
 pub mod moving;
 pub mod quick_open;
 pub mod recent;
@@ -58,6 +59,11 @@ mod imp {
         pub(super) title: adw::WindowTitle,
         /// The button showing or hiding the sidebar, in the header bar.
         pub(super) sidebar_button: gtk::ToggleButton,
+        /// Where the window has been, to go back and forward to, by these
+        /// buttons in the header bar.
+        pub(super) history: super::history::History,
+        pub(super) back_button: gtk::Button,
+        pub(super) forward_button: gtk::Button,
         pub(super) tabs: adw::TabView,
         pub(super) servers: lsp::Servers,
         pub(super) diagnostics: Diagnostics,
@@ -133,6 +139,7 @@ mod imp {
             obj.add_action(&wrap_lines(&obj));
             obj.add_action(&open_recent(&obj));
             self.connect_tabs();
+            super::history::connect(&obj);
             // Shortcuts that text views would take for themselves, as they
             // take Ctrl+Enter to start a line, are the window's first.
             let captured = gtk::ShortcutController::new();
@@ -235,7 +242,8 @@ mod imp {
         }
 
         /// The header bar: a button showing or hiding the sidebar of
-        /// `split_view`, a new-file button, the title and the main menu.
+        /// `split_view`, buttons to go back and forward, a new-file button,
+        /// the title and the main menu.
         fn header(&self, sidebar: &Sidebar) -> adw::HeaderBar {
             let split_view = sidebar.widget();
             let button = &self.sidebar_button;
@@ -267,7 +275,10 @@ mod imp {
                 .sync_create()
                 .build();
             let header = adw::HeaderBar::builder().title_widget(&self.title).build();
+            super::history::set_up_buttons(&self.back_button, &self.forward_button);
             header.pack_start(&badged);
+            header.pack_start(&self.back_button);
+            header.pack_start(&self.forward_button);
             header.pack_start(&new_file);
             header.pack_end(&menu);
             header
@@ -425,6 +436,7 @@ impl Window {
                             && selected.as_ref() == Some(current)
                             && current.is_untouched())
                 });
+                history::leave(&win);
                 win.add(&tab);
                 if let Some(replaced) = replaced {
                     let tabs = &win.imp().tabs;
@@ -834,6 +846,9 @@ impl Window {
         glib::spawn_future_local(async move {
             match OptionFuture::from(request).await.flatten() {
                 Some((file, position)) => {
+                    if let Some(win) = win.upgrade() {
+                        history::leave(&win);
+                    }
                     if let Some(editor) = Self::visit(&win, file).await {
                         editor.goto(position, encoding);
                     }
@@ -1022,6 +1037,7 @@ impl Window {
     /// it to `new`.
     pub fn moved(&self, old: &gio::File, new: &gio::File) {
         for win in self.siblings() {
+            history::moved(&win, old, new);
             for tab in win.tabs() {
                 let file = tab.file();
                 if file.equal(old) {
@@ -1453,6 +1469,16 @@ const ACTIONS: &[Action] = &[
     ("win.close-tab", Window::close_tab, Some("<Control>w")),
     ("win.toggle-sidebar", Window::toggle_sidebar, Some("F9")),
     (
+        "win.go-back",
+        |win| history::go(win, true),
+        Some("<Alt>Left"),
+    ),
+    (
+        "win.go-forward",
+        |win| history::go(win, false),
+        Some("<Alt>Right"),
+    ),
+    (
         "win.go-to-definition",
         Window::go_to_definition,
         Some("<Control>d"),
@@ -1527,8 +1553,10 @@ const ACTIONS: &[Action] = &[
     ),
 ];
 
-/// The actions whose shortcuts the window takes before its text views.
-const CAPTURED: &[&str] = &["win.launch-terminal"];
+/// The actions whose shortcuts the window takes before its text views: as
+/// they take Ctrl+Enter to start a line, and Alt+Left and Alt+Right to move
+/// words.
+const CAPTURED: &[&str] = &["win.launch-terminal", "win.go-back", "win.go-forward"];
 
 /// The window's shortcuts, by action: those of [`ACTIONS`], and F11 for
 /// fullscreen.

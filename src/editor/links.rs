@@ -24,7 +24,7 @@ use crate::config;
 use crate::editor::{Editor, iter_at, iter_at_point, line_end};
 use crate::lsp::Document;
 use crate::ui::{Latest, Timer};
-use crate::window::Window;
+use crate::window::{Window, history};
 use scan::{Place, Target};
 
 /// How long the text stays put, unchanged and unscrolled, before the links in
@@ -519,6 +519,12 @@ pub fn follow_at(editor: &Editor, iter: &gtk::TextIter) -> bool {
         return false;
     };
     if let Destination::Here(fragment) = &link.destination {
+        if let Some(win) = editor
+            .ancestor(Window::static_type())
+            .and_downcast::<Window>()
+        {
+            history::leave(&win);
+        }
         go_to(editor, &Place::from_fragment(fragment));
         return true;
     }
@@ -579,6 +585,9 @@ async fn follow(win: &glib::WeakRef<Window>, destination: Destination) {
     let (uri, file) = match destination {
         Destination::Path(path, place) if !path.is_dir() && shows(&path) => {
             let file = gio::File::for_path(&path);
+            if let Some(win) = win.upgrade() {
+                history::leave(&win);
+            }
             if let Some(editor) = Window::visit(win, file).await {
                 go_to(&editor, &place);
             }

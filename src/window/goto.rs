@@ -55,6 +55,12 @@ pub fn go_to_line(win: &Window, title: &impl IsA<gtk::Widget>) {
             popover.popdown();
             // Clamped to the last line, and to the line's end.
             let iter = iter_at(&buffer, line.min(lines) - 1, column - 1);
+            if let Some(win) = editor
+                .ancestor(Window::static_type())
+                .and_downcast::<Window>()
+            {
+                super::history::leave(&win);
+            }
             editor.reveal(&iter, &iter);
             editor.grab_focus();
         }

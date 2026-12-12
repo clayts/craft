@@ -88,6 +88,14 @@ GitHub has it, or an HTML element's `id`, in that file or the same one; and
 anything else, such as a web page, a folder or a PDF, in the app the system has
 for it. With Ctrl held, the link under the pointer is coloured.
 
+The header bar's back and forward buttons go back to where the cursor was
+before going to a definition, following a link, going to a line, a match, a
+reference or a problem from the sidebar, or opening or selecting another tab,
+and forward again; each shows only while there is somewhere to go. Alt+Left and
+Alt+Right, the mouse's side buttons and swiping two fingers across the touchpad
+do the same, the swipe, as in Firefox, only where what is under the fingers can
+scroll no further that way.
+
 A file whose first line ends in CRLF is saved with CRLF on every line. In
 regular expression replacements, `\0` stands for the whole match, `\1` for its
 first group, and so on.
@@ -101,6 +109,7 @@ Shortcuts that no menu shows:
 | Ctrl+W                            | Close tab                             |
 | Ctrl+Q                            | Quit                                  |
 | Ctrl+click                        | Follow link, or else go to definition |
+| Alt+Left, Alt+Right               | Go back, forward                      |
 | Ctrl+/                            | Comment or uncomment                  |
 | Ctrl+G, Ctrl+Shift+G              | Next, previous match                  |
 | Ctrl+C, Ctrl+X, with no selection | Copy, cut the line                    |
