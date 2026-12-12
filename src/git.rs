@@ -616,6 +616,8 @@ pub struct Status {
     pub ahead: u32,
     /// How many commits its upstream has that the branch has not.
     pub behind: u32,
+    /// How many stashes there are.
+    pub stashes: u32,
     pub changes: Vec<Change>,
     /// While a merge is under way, the message git suggests committing it
     /// with, without its comments, or `None` if none is.
@@ -646,6 +648,7 @@ pub async fn status(top: &Path, dir: &Path) -> Result<Status, String> {
             "status",
             "--porcelain=v2",
             "--branch",
+            "--show-stash",
             "-z",
             "--untracked-files=all",
         ],
@@ -722,6 +725,8 @@ fn parse_status(out: &[u8]) -> Status {
                     status.ahead = counts.next().unwrap_or(0);
                     status.behind = counts.next().unwrap_or(0);
                 }
+                // Left out with none.
+                "stash" => status.stashes = value.parse().unwrap_or(0),
                 _ => {}
             }
         } else if text.starts_with("1 ") {
@@ -1067,6 +1072,7 @@ mod tests {
             "# branch.head main",
             "# branch.upstream origin/main",
             "# branch.ab +2 -1",
+            "# stash 3",
             "1 .M N... 100644 100644 100644 0123 0123 src/a b.rs",
             "1 A. N... 000000 100644 100644 0000 0123 new.rs",
             "2 R. N... 100644 100644 100644 0123 0123 R100 to.rs",
@@ -1091,6 +1097,7 @@ mod tests {
                 upstream: Some("origin/main".to_owned()),
                 ahead: 2,
                 behind: 1,
+                stashes: 3,
                 changes: vec![
                     change("src/a b.rs", None, '.', 'M', false),
                     change("new.rs", None, 'A', '.', false),

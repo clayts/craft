@@ -129,6 +129,8 @@ struct Inner {
     ahead: gtk::Label,
     pull: gtk::Button,
     push: gtk::Button,
+    /// How many stashes there are, on the stash's button.
+    stashes: gtk::Label,
     /// The page's actions, under `git`.
     actions: gio::SimpleActionGroup,
     /// Whether git is at work for the page, which then waits for it, doing
@@ -166,7 +168,7 @@ impl Default for Git {
         top_row.append(&branches);
         top_row.append(&fetching);
 
-        let (sync, (pull, behind), (push, ahead)) = sync_row();
+        let (sync, (pull, behind), (push, ahead), stashes) = sync_row();
 
         let controls = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
@@ -215,6 +217,7 @@ impl Default for Git {
             ahead,
             pull,
             push,
+            stashes,
             actions,
             busy: Cell::new(false),
             spin: Timer::default(),
@@ -351,7 +354,11 @@ impl Inner {
                 (None, Some(_)) => "Detached".to_owned(),
                 (None, None) => "No Branch".to_owned(),
             });
-        for (label, count) in [(&self.behind, status.behind), (&self.ahead, status.ahead)] {
+        for (label, count) in [
+            (&self.behind, status.behind),
+            (&self.ahead, status.ahead),
+            (&self.stashes, status.stashes),
+        ] {
             label.set_label(&count.to_string());
             label.set_visible(count > 0);
         }
@@ -481,6 +488,9 @@ impl Inner {
                         && (status.upstream.is_none() || status.ahead > 0)
                 }
                 "stash" => repository && (state.staged || state.unstaged),
+                "apply-stash" | "pop-stash" | "drop-stash" => {
+                    repository && self.status.borrow().stashes > 0
+                }
                 "reset" => {
                     repository && committed && (state.staged || state.unstaged || state.conflicted)
                 }
@@ -1315,12 +1325,14 @@ impl State {
 }
 
 /// The row of buttons for pulling and pushing, with their counts, for
-/// undoing the last commit, and for the stash's menu. Returns it, and the buttons for pulling and pushing,
-/// each with its count.
+/// undoing the last commit, and for the stash's menu, with how many stashes
+/// there are. Returns it, the buttons for pulling and pushing, each with its
+/// count, and the count of stashes.
 fn sync_row() -> (
     gtk::Box,
     (gtk::Button, gtk::Label),
     (gtk::Button, gtk::Label),
+    gtk::Label,
 ) {
     let (pull, behind) = sync_button("go-down-symbolic", "Pull", "git.pull");
     let (push, ahead) = sync_button("go-up-symbolic", "Push", "git.push");
@@ -1329,8 +1341,9 @@ fn sync_row() -> (
         .tooltip_text("Undo Last Commit")
         .action_name("git.undo-commit")
         .build();
+    let (content, stashes) = counted("vcs-stash-symbolic");
     let stash = gtk::MenuButton::builder()
-        .icon_name("vcs-stash-symbolic")
+        .child(&content)
         .tooltip_text("Stash")
         .menu_model(&stash_menu())
         .build();
@@ -1345,13 +1358,25 @@ fn sync_row() -> (
     sync.append(&syncing);
     sync.append(&undo);
     sync.append(&stash);
-    (sync, (pull, behind), (push, ahead))
+    (sync, (pull, behind), (push, ahead), stashes)
 }
 
 /// A button for fetching, pulling or pushing: its `icon`, with a count, for
 /// pulling and pushing, of how many commits there are to, and its `tooltip`,
 /// activating `action`. Returns it and its count.
 fn sync_button(icon: &str, tooltip: &str, action: &str) -> (gtk::Button, gtk::Label) {
+    let (content, count) = counted(icon);
+    let button = gtk::Button::builder()
+        .child(&content)
+        .tooltip_text(tooltip)
+        .action_name(action)
+        .build();
+    (button, count)
+}
+
+/// A button's content: its `icon`, with a count beside it, hidden until
+/// set. Returns it and its count.
+fn counted(icon: &str) -> (gtk::Box, gtk::Label) {
     let count = gtk::Label::builder()
         .visible(false)
         .css_classes(["numeric"])
@@ -1362,12 +1387,7 @@ fn sync_button(icon: &str, tooltip: &str, action: &str) -> (gtk::Button, gtk::La
         .build();
     content.append(&gtk::Image::from_icon_name(icon));
     content.append(&count);
-    let button = gtk::Button::builder()
-        .child(&content)
-        .tooltip_text(tooltip)
-        .action_name(action)
-        .build();
-    (button, count)
+    (content, count)
 }
 
 /// The menu for stashing changes, and taking them back, keeping the stash or
