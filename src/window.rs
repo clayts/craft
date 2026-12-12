@@ -43,6 +43,7 @@ mod imp {
     use crate::sidebar::diagnostics::Diagnostics;
     use crate::sidebar::git::Git;
     use crate::sidebar::search::Search;
+    use crate::sidebar::steady::Steady;
     use crate::ui::calls;
 
     #[derive(Default)]
@@ -104,9 +105,11 @@ mod imp {
             tabs.append(&self.tabs);
 
             // The header bar is over the tabs alone, the sidebar taking the
-            // window's whole height beside them.
+            // window's whole height beside them. The tabs keep their width
+            // as the sidebar slides, rather than laying out their text anew
+            // at every step.
             let content = adw::ToolbarView::builder()
-                .content(&tabs)
+                .content(&Steady::new(&tabs))
                 .css_classes(["editors"])
                 .build();
             let sidebar = Sidebar::new(

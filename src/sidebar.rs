@@ -7,6 +7,7 @@ pub mod git;
 pub mod listing;
 pub mod notices;
 pub mod search;
+pub mod steady;
 
 use std::cell::Cell;
 use std::rc::Rc;
