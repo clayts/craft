@@ -43,8 +43,6 @@ struct Inner {
     /// The sidebar beside the window's content, the header bar included.
     split_view: adw::OverlaySplitView,
     pages: gtk::Stack,
-    /// The sidebar's header bar, with the toggles across it.
-    header: adw::HeaderBar,
     /// The file tree's page, which holds the tree once there is a project.
     files: gtk::ScrolledWindow,
     /// The pages' toggles, across the sidebar's header bar, the page shown
@@ -93,10 +91,7 @@ impl Sidebar {
             .hexpand(true)
             .homogeneous(true)
             .build();
-        let header = adw::HeaderBar::builder()
-            .title_widget(&toggles)
-            .css_classes(["toggles"])
-            .build();
+        let header = adw::HeaderBar::builder().title_widget(&toggles).build();
         let pane = adw::ToolbarView::builder().content(&pages).build();
         pane.add_top_bar(&header);
         let sidebar = gtk::Overlay::builder().child(&pane).build();
@@ -109,7 +104,6 @@ impl Sidebar {
         let sidebar = Self(Rc::new(Inner {
             split_view,
             pages,
-            header,
             files,
             toggles,
             has_files: Cell::new(true),
@@ -289,15 +283,8 @@ impl Inner {
             }
         }
         (self.toggles).set_active_name(self.pages.visible_child_name().as_deref());
-        // A toggle alone has nothing to choose between. Without the toggles,
-        // the header bar keeps no room of its own above the page.
-        let alone = self.toggles.n_toggles() <= 1;
-        self.toggles.set_visible(!alone);
-        if alone {
-            self.header.add_css_class("bare");
-        } else {
-            self.header.remove_css_class("bare");
-        }
+        // A toggle alone has nothing to choose between.
+        (self.toggles).set_visible(self.toggles.n_toggles() > 1);
         self.arranging.set(false);
     }
 
