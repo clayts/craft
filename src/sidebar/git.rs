@@ -129,6 +129,9 @@ struct Inner {
     ahead: gtk::Label,
     pull: gtk::Button,
     push: gtk::Button,
+    /// The button to undo the last commit, which says why it cannot, when
+    /// it cannot.
+    undo: gtk::Button,
     /// How many stashes there are, on the stash's button.
     stashes: gtk::Label,
     /// The page's actions, under `git`.
@@ -168,7 +171,7 @@ impl Default for Git {
         top_row.append(&branches);
         top_row.append(&fetching);
 
-        let (sync, (pull, behind), (push, ahead), stashes) = sync_row();
+        let (sync, (pull, behind), (push, ahead), undo, stashes) = sync_row();
 
         let controls = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
@@ -217,6 +220,7 @@ impl Default for Git {
             ahead,
             pull,
             push,
+            undo,
             stashes,
             actions,
             busy: Cell::new(false),
@@ -479,13 +483,11 @@ impl Inner {
                 "commit" => repository && !state.conflicted && (state.staged || state.merging),
                 "stage-all" => repository && state.unstaged,
                 "unstage-all" => repository && state.staged,
-                // Not once pushed, which only a force push would undo.
                 "undo-commit" => {
-                    let status = self.status.borrow();
-                    repository
-                        && committed
-                        && !state.merging
-                        && (status.upstream.is_none() || status.ahead > 0)
+                    let why = repository.then(|| self.cannot_undo()).flatten();
+                    self.undo
+                        .set_tooltip_text(Some(why.as_deref().unwrap_or(UNDO)));
+                    repository && why.is_none()
                 }
                 "stash" => repository && (state.staged || state.unstaged),
                 "apply-stash" | "pop-stash" | "drop-stash" => {
@@ -504,6 +506,29 @@ impl Inner {
                 action.set_enabled(enabled);
             }
         }
+    }
+
+    /// Why the last commit cannot be undone now, if it cannot: as git will
+    /// not reset softly while a merge is under way, or while files conflict,
+    /// nor should it while git has stopped part way through a rebase,
+    /// cherry-pick or revert, nor once pushed, which only a force push
+    /// would undo.
+    fn cannot_undo(&self) -> Option<String> {
+        let status = self.status.borrow();
+        let state = State::of(&status);
+        Some(if status.commit.is_none() {
+            "No commit to undo".to_owned()
+        } else if state.merging {
+            "Cannot undo the last commit during a merge".to_owned()
+        } else if let Some(underway) = status.underway {
+            format!("Cannot undo the last commit during a {}", underway.name())
+        } else if state.conflicted {
+            "Cannot undo the last commit while files conflict".to_owned()
+        } else if status.upstream.is_some() && status.ahead == 0 {
+            "Cannot undo a commit once pushed".to_owned()
+        } else {
+            return None;
+        })
     }
 
     /// Runs `task`, saying it failed, as `what`, if it does, while the page
@@ -782,7 +807,7 @@ impl Inner {
 
     /// Undoes the last commit, keeping its changes, staged, and its message,
     /// as the draft to commit with again. The first commit is undone too,
-    /// leaving the branch with none, but a merge is not.
+    /// leaving the branch with none, but a merge commit is not.
     fn undo_commit(self: &Rc<Self>) {
         let Some(top) = self.top.borrow().clone() else {
             return;
@@ -1327,18 +1352,19 @@ impl State {
 /// The row of buttons for pulling and pushing, with their counts, for
 /// undoing the last commit, and for the stash's menu, with how many stashes
 /// there are. Returns it, the buttons for pulling and pushing, each with its
-/// count, and the count of stashes.
+/// count, the button for undoing, and the count of stashes.
 fn sync_row() -> (
     gtk::Box,
     (gtk::Button, gtk::Label),
     (gtk::Button, gtk::Label),
+    gtk::Button,
     gtk::Label,
 ) {
     let (pull, behind) = sync_button("go-down-symbolic", "Pull", "git.pull");
     let (push, ahead) = sync_button("go-up-symbolic", "Push", "git.push");
     let undo = gtk::Button::builder()
         .icon_name("edit-undo-symbolic")
-        .tooltip_text("Undo Last Commit")
+        .tooltip_text(UNDO)
         .action_name("git.undo-commit")
         .build();
     let (content, stashes) = counted("vcs-stash-symbolic");
@@ -1358,8 +1384,11 @@ fn sync_row() -> (
     sync.append(&syncing);
     sync.append(&undo);
     sync.append(&stash);
-    (sync, (pull, behind), (push, ahead), stashes)
+    (sync, (pull, behind), (push, ahead), undo.clone(), stashes)
 }
+
+/// What the button to undo the last commit says, when it can.
+const UNDO: &str = "Undo Last Commit";
 
 /// A button for fetching, pulling or pushing: its `icon`, with a count, for
 /// pulling and pushing, of how many commits there are to, and its `tooltip`,

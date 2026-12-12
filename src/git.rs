@@ -622,6 +622,43 @@ pub struct Status {
     /// While a merge is under way, the message git suggests committing it
     /// with, without its comments, or `None` if none is.
     pub merge: Option<String>,
+    /// A rebase, cherry-pick or revert stopped part way, if one is.
+    pub underway: Option<Underway>,
+}
+
+/// What git has stopped part way through, to go on with or abort, other
+/// than a merge.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Underway {
+    Rebase,
+    CherryPick,
+    Revert,
+}
+
+impl Underway {
+    /// What git is doing, by its git directory, `dir`, if any of these.
+    fn of(dir: &Path) -> Option<Self> {
+        let exists =
+            |name: &str| gio::File::for_path(dir.join(name)).query_exists(gio::Cancellable::NONE);
+        if exists("rebase-merge") || exists("rebase-apply") {
+            Some(Self::Rebase)
+        } else if exists("CHERRY_PICK_HEAD") {
+            Some(Self::CherryPick)
+        } else if exists("REVERT_HEAD") {
+            Some(Self::Revert)
+        } else {
+            None
+        }
+    }
+
+    /// Its name, as in “during a rebase”.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Rebase => "rebase",
+            Self::CherryPick => "cherry-pick",
+            Self::Revert => "revert",
+        }
+    }
 }
 
 /// A file that has changed, by its path from the top of the work tree.
@@ -665,6 +702,7 @@ pub async fn status(top: &Path, dir: &Path) -> Result<Status, String> {
             .map(|(bytes, _)| merge_message(&bytes, &comment));
         status.merge = Some(suggested.unwrap_or_default());
     }
+    status.underway = Underway::of(dir);
     Ok(status)
 }
 
@@ -934,9 +972,9 @@ mod tests {
     use gtk::glib;
 
     use super::{
-        Branch, Change, Count, Status, check_ignore, comment_string, counts, delete_branch,
-        failure, files, merge_message, parse_branches, parse_status, status, unquote,
-        untracked_count,
+        Branch, Change, Count, Status, Underway, check_ignore, comment_string, counts,
+        delete_branch, failure, files, merge_message, parse_branches, parse_status, status,
+        unquote, untracked_count,
     };
 
     /// What git says it ignores of `paths`, all in `folder`.
@@ -1106,6 +1144,7 @@ mod tests {
                     change("notes.txt", None, '.', '?', false),
                 ],
                 merge: None,
+                underway: None,
             }
         );
     }
@@ -1222,6 +1261,57 @@ mod tests {
         assert_eq!(resolved.changes, []);
         assert_eq!(resolved.merge.as_deref(), Some("Merge branch 'other'"));
         assert_eq!(committed.unwrap().merge, None);
+    }
+
+    #[test]
+    fn rebases_cherry_picks_and_reverts_stopped_part_way_are_under_way() {
+        let top = std::env::temp_dir().join(format!("craft-underway-{}", std::process::id()));
+        fs::create_dir_all(&top).unwrap();
+        let git = |args: &[&str]| {
+            let out = Command::new("git")
+                .args(args)
+                .current_dir(&top)
+                .output()
+                .unwrap();
+            out.status.success()
+        };
+        let underway = || {
+            let status = glib::MainContext::new().block_on(status(&top, &top.join(".git")));
+            status.unwrap().underway
+        };
+        assert!(git(&["init", "-q", "-b", "main"]));
+        for (args, file) in [
+            (&["config", "user.name", "Craft"][..], None),
+            (&["config", "user.email", "craft@example.com"], None),
+            (&["commit", "-q", "-m", "first"], Some("first")),
+            (&["switch", "-q", "-c", "other"], None),
+            (&["commit", "-q", "-am", "theirs"], Some("theirs")),
+            (&["switch", "-q", "main"], None),
+            (&["commit", "-q", "-am", "ours"], Some("ours")),
+        ] {
+            if let Some(text) = file {
+                fs::write(top.join("f"), text).unwrap();
+                assert!(git(&["add", "f"]));
+            }
+            assert!(git(args));
+        }
+        let before = underway();
+        assert!(!git(&["rebase", "-q", "other"]));
+        let rebasing = underway();
+        assert!(git(&["rebase", "--abort"]));
+        assert!(!git(&["cherry-pick", "other"]));
+        let picking = underway();
+        assert!(git(&["cherry-pick", "--abort"]));
+        assert!(!git(&["revert", "--no-edit", "HEAD~1"]));
+        let reverting = underway();
+        assert!(git(&["revert", "--abort"]));
+        let after = underway();
+        fs::remove_dir_all(&top).unwrap();
+        assert_eq!(before, None);
+        assert_eq!(rebasing, Some(Underway::Rebase));
+        assert_eq!(picking, Some(Underway::CherryPick));
+        assert_eq!(reverting, Some(Underway::Revert));
+        assert_eq!(after, None);
     }
 
     #[test]
