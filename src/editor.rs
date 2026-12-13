@@ -328,7 +328,7 @@ mod imp {
                 move |_, key, _, state| {
                     let shift = state.contains(gdk::ModifierType::SHIFT_MASK);
                     if key == gdk::Key::Menu || (key == gdk::Key::F10 && shift) {
-                        obj.menu_opening();
+                        obj.menu_opening(&obj.cursor());
                     }
                     glib::Propagation::Proceed
                 }
@@ -352,6 +352,7 @@ mod imp {
                 }
             });
             view.insert_action_group("spelling", Some(&spelling));
+            crate::editor::links::add_follow_action(&obj);
             let menu = gio::Menu::new();
             menu.append_section(None, &spelling.menu_model());
             menu.append_section(None, &section);
@@ -571,11 +572,11 @@ impl Editor {
             .cloned()
     }
 
-    /// Readies the menu as it opens: going to definitions, finding
-    /// references and implementations, renaming, Format, Format Selection
-    /// and Code Actions, where the file's servers do them, and spelling
-    /// corrections.
-    fn menu_opening(&self) {
+    /// Readies the menu as it opens `at` a place in the text: following the
+    /// link there, if there is one, going to definitions, finding references
+    /// and implementations, renaming, Format, Format Selection and Code
+    /// Actions, where the file's servers do them, and spelling corrections.
+    fn menu_opening(&self, at: &gtk::TextIter) {
         let imp = self.imp();
         let finding = [
             (
@@ -611,6 +612,14 @@ impl Editor {
         let actions = (self.documents().iter()).any(|document| document.offers_code_actions());
         if let (Some(section), Some(offered)) = (imp.server_section.get(), imp.code_actions.get()) {
             section.remove_all();
+            if (self.links()).is_some_and(|links| links.at(at).is_some()) {
+                let item = menu_item("Follow _Link", "link.follow");
+                item.set_action_and_target_value(
+                    Some("link.follow"),
+                    Some(&at.offset().to_variant()),
+                );
+                section.append_item(&item);
+            }
             for item in finding.iter().flatten() {
                 section.append_item(item);
             }
@@ -1260,7 +1269,7 @@ fn clicked(view: &sourceview::View, click: &gtk::GestureClick, x: f64, y: f64) {
         }
         // For the menu to offer what can be done there.
         if let Some(editor) = editor {
-            editor.menu_opening();
+            editor.menu_opening(&iter);
         }
     }
 }

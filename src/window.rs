@@ -242,7 +242,7 @@ mod imp {
         }
 
         /// The header bar: a button showing or hiding the sidebar of
-        /// `split_view`, buttons to go back and forward, a new-file button,
+        /// `split_view`, a new-file button, buttons to go back and forward,
         /// the title and the main menu.
         fn header(&self, sidebar: &Sidebar) -> adw::HeaderBar {
             let split_view = sidebar.widget();
@@ -277,9 +277,9 @@ mod imp {
             let header = adw::HeaderBar::builder().title_widget(&self.title).build();
             super::history::set_up_buttons(&self.back_button, &self.forward_button);
             header.pack_start(&badged);
+            header.pack_start(&new_file);
             header.pack_start(&self.back_button);
             header.pack_start(&self.forward_button);
-            header.pack_start(&new_file);
             header.pack_end(&menu);
             header
         }

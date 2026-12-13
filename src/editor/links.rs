@@ -512,6 +512,24 @@ impl Finder {
     }
 }
 
+/// Gives `editor`'s view the action `link.follow`, which follows the link
+/// at the character offset it is given, as the view's menu offers it.
+pub fn add_follow_action(editor: &Editor) {
+    let follow = gio::SimpleAction::new("follow", Some(glib::VariantTy::INT32));
+    follow.connect_activate(glib::clone!(
+        #[weak]
+        editor,
+        move |_, offset| {
+            if let Some(offset) = offset.and_then(glib::Variant::get::<i32>) {
+                follow_at(&editor, &editor.buffer().iter_at_offset(offset));
+            }
+        }
+    ));
+    let group = gio::SimpleActionGroup::new();
+    group.add_action(&follow);
+    editor.view().insert_action_group("link", Some(&group));
+}
+
 /// Follows the link at `iter` in `editor`, if there is one. Returns whether
 /// there is.
 pub fn follow_at(editor: &Editor, iter: &gtk::TextIter) -> bool {
