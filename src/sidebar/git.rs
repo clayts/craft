@@ -269,6 +269,12 @@ impl Git {
     pub fn refresh(&self) {
         self.0.refresh();
     }
+
+    /// Asks git again once files have stopped coming and going for a
+    /// moment, as moving, adding or removing one changes what git says.
+    pub fn refresh_soon(&self) {
+        self.0.refresh_soon();
+    }
 }
 
 impl Inner {
@@ -449,17 +455,21 @@ impl Inner {
         };
         let inner = Rc::downgrade(self);
         monitor.connect_changed(move |_, _, _, _| {
-            let Some(inner) = inner.upgrade() else {
-                return;
-            };
-            let later = Rc::downgrade(&inner);
-            inner.settle.start(SETTLE, move || {
-                if let Some(inner) = later.upgrade() {
-                    inner.refresh();
-                }
-            });
+            if let Some(inner) = inner.upgrade() {
+                inner.refresh_soon();
+            }
         });
         self.monitor.replace(Some((dir.to_owned(), monitor)));
+    }
+
+    /// Asks git again once [`SETTLE`] has passed without another call.
+    fn refresh_soon(self: &Rc<Self>) {
+        let later = Rc::downgrade(self);
+        self.settle.start(SETTLE, move || {
+            if let Some(inner) = later.upgrade() {
+                inner.refresh();
+            }
+        });
     }
 
     /// Enables what can be done now. While git is at work, all stays as

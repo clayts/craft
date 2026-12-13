@@ -24,8 +24,13 @@ const ATTRIBUTES: &str =
 pub const HIDDEN: [&str; 3] = [".git", ".hg", ".svn"];
 
 /// A list view of the files under `root`, which calls `on_open` with each
-/// regular file the user clicks or otherwise activates.
-pub fn new(root: &gio::File, on_open: impl Fn(gio::File) + 'static) -> gtk::ListView {
+/// regular file the user clicks or otherwise activates, and `on_change`
+/// whenever a file comes or goes, by any means, in a folder it has loaded.
+pub fn new(
+    root: &gio::File,
+    on_open: impl Fn(gio::File) + 'static,
+    on_change: impl Fn() + 'static,
+) -> gtk::ListView {
     let filter = gtk::CustomFilter::new(|_| false);
     let ignores = git::Ignores::new(glib::clone!(
         #[weak]
@@ -52,11 +57,12 @@ pub fn new(root: &gio::File, on_open: impl Fn(gio::File) + 'static) -> gtk::List
             .build(),
     );
 
-    let root = directory(root, &filter, &sorter);
+    let on_change: Changed = Rc::new(on_change);
+    let root = directory(root, &filter, &sorter, &on_change);
     let tree = gtk::TreeListModel::new(root, false, false, move |item| {
         let info = info(item);
         (info.file_type() == gio::FileType::Directory)
-            .then(|| directory(&file(info), &filter, &sorter))
+            .then(|| directory(&file(info), &filter, &sorter, &on_change))
     });
 
     let target: Target = Rc::default();
@@ -418,13 +424,26 @@ fn factory(target: &Target) -> gtk::SignalListItemFactory {
     factory
 }
 
-/// The filtered, sorted, monitored contents of `dir`.
+/// Called as a file comes or goes in a folder loaded.
+type Changed = Rc<dyn Fn()>;
+
+/// The filtered, sorted, monitored contents of `dir`, calling `changed`
+/// once it has loaded, whenever a file comes or goes.
 fn directory(
     dir: &gio::File,
     filter: &gtk::CustomFilter,
     sorter: &gtk::MultiSorter,
+    changed: &Changed,
 ) -> gio::ListModel {
     let list = gtk::DirectoryList::new(Some(ATTRIBUTES), gio::File::NONE);
+    // Not as it loads, nor as a file's details are read again, which
+    // replaces its item in place.
+    let changed = changed.clone();
+    list.connect_items_changed(move |list, _, removed, added| {
+        if !list.is_loading() && removed != added {
+            changed();
+        }
+    });
     // GTK builds and drops a child model for every directory row it shows,
     // only to learn that the row is expandable. Starting the load from idle
     // means only models that are kept, for expanded rows, touch the disk.

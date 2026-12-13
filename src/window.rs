@@ -353,6 +353,13 @@ impl Window {
                 self,
                 move |file| win.visit_file(file)
             ),
+            // Files moved, made or removed elsewhere, such as by a script,
+            // change what git says, though the window stays active.
+            glib::clone!(
+                #[weak(rename_to = win)]
+                self,
+                move || win.imp().git.refresh_soon()
+            ),
         );
         imp.search.set_root(root);
         imp.git.set_root(root);
@@ -1034,7 +1041,7 @@ impl Window {
     }
 
     /// Has the tabs in every window that show `old`, or a file in it, follow
-    /// it to `new`.
+    /// it to `new`, and git's pages say what that changed.
     pub fn moved(&self, old: &gio::File, new: &gio::File) {
         for win in self.siblings() {
             history::moved(&win, old, new);
@@ -1047,17 +1054,27 @@ impl Window {
                 }
             }
         }
+        self.files_came_or_went();
+    }
+
+    /// Has git's page in every window, and the tabs showing changes, ask git
+    /// again what has changed, as a file was made, moved or trashed.
+    pub fn files_came_or_went(&self) {
+        for win in self.siblings() {
+            win.refresh_changes();
+        }
     }
 
     /// Moves `file` to the trash, closing the tabs in every window that edit
     /// it, or a file in it, but for those with unsaved changes, which saving
-    /// puts back.
+    /// puts back, and has git's pages say what that changed.
     pub async fn trash(&self, file: &gio::File) -> Result<(), glib::Error> {
         file.trash_future(glib::Priority::DEFAULT).await?;
         self.close_where(|tab| {
             let own = tab.file();
             own.equal(file) || own.has_prefix(file)
         });
+        self.files_came_or_went();
         Ok(())
     }
 

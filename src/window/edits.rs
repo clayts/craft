@@ -137,8 +137,9 @@ async fn change_file(win: &Window, operation: ResourceOp) -> Result<(), String> 
                 gio::FileCreateFlags::NONE,
             ))
             .await
-            .map(|_| ())
-            .map_err(|(_, err)| failed("create", &file, err))
+            .map_err(|(_, err)| failed("create", &file, err))?;
+            win.files_came_or_went();
+            Ok(())
         }
         ResourceOp::Rename(rename) => {
             let (old, new) = (uri(&rename.old_uri), uri(&rename.new_uri));
