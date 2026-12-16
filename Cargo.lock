@@ -55,7 +55,7 @@ dependencies = [
 
 [[package]]
 name = "craft"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "futures-channel",
  "futures-util",
