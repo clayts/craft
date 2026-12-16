@@ -217,7 +217,7 @@ fn move_to(info: &gio::FileInfo, row: &gtk::Widget) {
                     return;
                 };
                 let update = update.get_visible() && update.is_active();
-                let (file, win) = (file.clone(), win.clone());
+                let file = file.clone();
                 glib::spawn_future_local(async move {
                     moving::relocate(&win, &file, &target, folder, update).await;
                 });

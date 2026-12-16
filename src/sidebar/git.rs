@@ -80,15 +80,26 @@ struct Counts {
 impl Counts {
     /// The counts of the work tree at `top`, whose changes are `status`'s.
     /// Those git cannot give are left out.
+    /// Git is asked for both at once, and untracked files are read at once.
     async fn of(top: &Path, status: &Status) -> Self {
-        let staged = git::counts(top, true).await.unwrap_or_default();
-        let mut unstaged = git::counts(top, false).await.unwrap_or_default();
-        for change in (status.changes.iter()).filter(|change| change.unstaged == '?') {
-            if let Some(count) = git::untracked_count(top, &change.path).await {
-                unstaged.insert(change.path.clone(), count);
-            }
+        let untracked = (status.changes.iter())
+            .filter(|change| change.unstaged == '?')
+            .map(|change| async move {
+                let count = git::untracked_count(top, &change.path).await?;
+                Some((change.path.clone(), count))
+            });
+        let (staged, unstaged, untracked) = futures_util::future::join3(
+            git::counts(top, true),
+            git::counts(top, false),
+            futures_util::future::join_all(untracked),
+        )
+        .await;
+        let mut unstaged = unstaged.unwrap_or_default();
+        unstaged.extend(untracked.into_iter().flatten());
+        Self {
+            staged: staged.unwrap_or_default(),
+            unstaged,
         }
-        Self { staged, unstaged }
     }
 }
 
@@ -812,7 +823,7 @@ impl Inner {
         let args = ["add".into(), "--all".into(), "--".into()]
             .into_iter()
             .chain(paths);
-        self.git("Stage", args.collect::<Vec<OsString>>(), |_| {});
+        self.git("Stage", args, |_| {});
     }
 
     /// Undoes the last commit, keeping its changes, staged, and its message,
@@ -826,7 +837,9 @@ impl Inner {
         let written = message.clone();
         let task = async move {
             let parents = git::run(&top, ["rev-list", "--parents", "-n", "1", "HEAD"]).await?;
-            let parents = String::from_utf8_lossy(&parents).split_whitespace().count() - 1;
+            // The commit, then its parents.
+            let parents =
+                (String::from_utf8_lossy(&parents).split_whitespace().count()).saturating_sub(1);
             let text = git::run(&top, ["log", "-1", "--format=%B"]).await?;
             written.replace(String::from_utf8_lossy(&text).trim().to_owned());
             match parents {
@@ -858,7 +871,7 @@ impl Inner {
         let args = ["reset".into(), "--quiet".into(), "--".into()]
             .into_iter()
             .chain(paths);
-        self.git("Unstage", args.collect::<Vec<OsString>>(), |_| {});
+        self.git("Unstage", args, |_| {});
     }
 
     /// Asks in a dialog, with `heading` and `body`, whether to discard
@@ -1394,7 +1407,7 @@ fn sync_row() -> (
     sync.append(&syncing);
     sync.append(&undo);
     sync.append(&stash);
-    (sync, (pull, behind), (push, ahead), undo.clone(), stashes)
+    (sync, (pull, behind), (push, ahead), undo, stashes)
 }
 
 /// What the button to undo the last commit says, when it can.
