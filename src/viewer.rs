@@ -12,6 +12,9 @@ use crate::ui::display_name;
 /// be scaled down to fit the tab.
 const VECTOR_SIZE: i32 = 1024;
 
+/// How long the file's events must stop for before it is read anew.
+const SETTLE: std::time::Duration = std::time::Duration::from_millis(100);
+
 mod imp {
     use std::cell::RefCell;
     use std::marker::PhantomData;
@@ -34,6 +37,11 @@ mod imp {
         pub(super) picture: gtk::Picture,
         /// Watches the file for changes made by other programs.
         pub(super) monitor: RefCell<Option<gio::FileMonitor>>,
+        /// Waits for the file's events to stop, as one change can bring
+        /// several, such as replacing it, which creates it, then is done.
+        pub(super) settle: crate::ui::Timer,
+        /// The reading anew under way, which a later one makes moot.
+        pub(super) reload: crate::ui::Latest,
     }
 
     #[glib::object_subclass]
@@ -139,7 +147,13 @@ impl Viewer {
                 gio::FileMonitorEvent::ChangesDoneHint | gio::FileMonitorEvent::Created
             );
             if let (true, Some(viewer)) = (written, viewer.upgrade()) {
-                glib::spawn_future_local(async move { viewer.reload().await });
+                let weak = viewer.downgrade();
+                viewer.imp().settle.start(SETTLE, move || {
+                    if let Some(viewer) = weak.upgrade() {
+                        let reading = viewer.clone();
+                        (viewer.imp().reload).run(async move { reading.reload().await });
+                    }
+                });
             }
         });
         imp.monitor.replace(Some(monitor));
