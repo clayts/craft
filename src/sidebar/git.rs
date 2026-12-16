@@ -749,15 +749,42 @@ impl Inner {
     /// Stages the file at `path`, or unstages it if `unstage`, its old path
     /// too if it was renamed.
     fn stage(self: &Rc<Self>, path: &str, unstage: bool) {
-        let mut args: Vec<OsString> = if unstage {
-            vec!["reset".into(), "--quiet".into(), "--".into(), path.into()]
+        let mut paths: Vec<OsString> = vec![path.into()];
+        paths.extend(
+            self.change(path)
+                .and_then(|change| change.from)
+                .map(OsString::from),
+        );
+        let args = if unstage {
+            self.unstaging(paths)
         } else {
-            vec!["add".into(), "--all".into(), "--".into(), path.into()]
+            ["add", "--all", "--"]
+                .map(OsString::from)
+                .into_iter()
+                .chain(paths)
+                .collect()
         };
-        if let Some(from) = self.change(path).and_then(|change| change.from) {
-            args.push(from.into());
-        }
         self.git(if unstage { "Unstage" } else { "Stage" }, args, |_| {});
+    }
+
+    /// The arguments that unstage `paths`: resetting them to the commit
+    /// checked out, or before the first commit, as there is none to reset
+    /// to, taking them out of the index, leaving the files as they are.
+    fn unstaging(&self, paths: impl IntoIterator<Item = OsString>) -> Vec<OsString> {
+        let committed = self.status.borrow().commit.is_some();
+        let unstage: &[&str] = if committed {
+            &["reset", "--quiet", "--"]
+        } else {
+            &[
+                "rm",
+                "--cached",
+                "--force",
+                "--quiet",
+                "--ignore-unmatch",
+                "--",
+            ]
+        };
+        (unstage.iter().map(OsString::from)).chain(paths).collect()
     }
 
     /// Discards the changes to the file at `path`, unstaging them first if
@@ -774,16 +801,12 @@ impl Inner {
         // The file renamed, back where it was, unless another is there now.
         let restored =
             (change.from.clone()).filter(|from| change.staged == 'R' && !top.join(from).exists());
+        let unstage = self.unstaging(
+            std::iter::once(OsString::from(path)).chain(change.from.map(OsString::from)),
+        );
         let path = path.to_owned();
         let task = async move {
             if staged {
-                let mut unstage: Vec<OsString> = vec![
-                    "reset".into(),
-                    "--quiet".into(),
-                    "--".into(),
-                    (&path).into(),
-                ];
-                unstage.extend(change.from.map(OsString::from));
                 git::run(&top, unstage).await?;
             }
             if untracked {
@@ -868,9 +891,7 @@ impl Inner {
         if paths.is_empty() {
             return;
         }
-        let args = ["reset".into(), "--quiet".into(), "--".into()]
-            .into_iter()
-            .chain(paths);
+        let args = self.unstaging(paths);
         self.git("Unstage", args, |_| {});
     }
 
