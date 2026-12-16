@@ -1484,7 +1484,6 @@ fn implements(capabilities: &ServerCapabilities) -> bool {
     )
 }
 
-/// Whether a server says what makes sense to select.
 /// Whether a server says what ranges are edited together.
 fn links(capabilities: &ServerCapabilities) -> bool {
     !matches!(
@@ -1493,6 +1492,7 @@ fn links(capabilities: &ServerCapabilities) -> bool {
     )
 }
 
+/// Whether a server says what makes sense to select.
 fn selects(capabilities: &ServerCapabilities) -> bool {
     !matches!(
         capabilities.selection_range_provider,

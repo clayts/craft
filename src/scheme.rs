@@ -619,6 +619,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::float_cmp, reason = "dark text is exactly black")]
     fn text_shows_on_problems_colours() {
         assert_eq!(text_on(ERROR), gdk::RGBA::WHITE);
         assert_eq!(text_on(rgba("#c01c28")), gdk::RGBA::WHITE);
@@ -700,8 +701,10 @@ mod tests {
             let keyword = style("def:keyword");
             let expected = if dark { "#ff000080" } else { "#a51d2d" };
             assert_eq!(keyword.foreground().unwrap(), expected);
-            // What a style leaves out is the scheme's.
-            assert_eq!(keyword.is_bold(), own("def:keyword").is_bold());
+            // What a style leaves out is the scheme's, if it has the style, as
+            // newer versions of Adwaita's leave keywords to their languages'.
+            let bold = parent.style("def:keyword").is_some_and(|own| own.is_bold());
+            assert_eq!(keyword.is_bold(), bold);
             let comment = style("def:comment");
             assert!(comment.is_bold() && comment.is_bold_set());
             assert_eq!(comment.foreground(), own("def:comment").foreground());
@@ -719,10 +722,13 @@ mod tests {
             assert!(!attribute.is_italic());
             // Styles not given are the scheme's.
             assert_eq!(style("def:type").foreground(), own("def:type").foreground());
-            assert_eq!(
-                style("selection").background(),
-                own("selection").background()
-            );
+            // Newer versions of Adwaita's leave the selection to GTK's theme.
+            let background = |scheme: &sourceview::StyleScheme| {
+                scheme
+                    .style("selection")
+                    .and_then(|style| style.background())
+            };
+            assert_eq!(background(&scheme), background(&parent));
         }
         std::fs::remove_dir_all(dir).unwrap();
     }
