@@ -258,12 +258,14 @@ impl Links {
                 break;
             }
         }
+        // Those the servers found, where in view and near it, as elsewhere
+        // their underlines stay as they were.
         for served in self.served.borrow().iter() {
-            let (start, end) = (
-                buffer.iter_at_mark(&served.start),
-                buffer.iter_at_mark(&served.end),
-            );
-            buffer.apply_tag(&self.tag, &start, &end);
+            let from = buffer.iter_at_mark(&served.start).max(start);
+            let to = buffer.iter_at_mark(&served.end).min(end);
+            if from < to {
+                buffer.apply_tag(&self.tag, &from, &to);
+            }
         }
     }
 
