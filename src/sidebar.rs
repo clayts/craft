@@ -181,9 +181,7 @@ impl Sidebar {
         inner.pages.connect_visible_child_name_notify(glib::clone!(
             #[weak]
             inner,
-            move |pages| inner
-                .toggles
-                .set_active_name(pages.visible_child_name().as_deref())
+            move |_| inner.activate_toggle()
         ));
         inner.split_view.connect_show_sidebar_notify(glib::clone!(
             #[weak]
@@ -328,6 +326,16 @@ impl Sidebar {
 }
 
 impl Inner {
+    /// Makes the toggle of the page shown the active one, or none, while the
+    /// page has none, as the file tree's has none without a project.
+    fn activate_toggle(&self) {
+        let shown = self.pages.visible_child_name();
+        let name = shown
+            .as_deref()
+            .filter(|&name| self.toggles.toggle_by_name(name).is_some());
+        self.toggles.set_active_name(name);
+    }
+
     /// Puts in the group toggles for the pages that can show, keeping the
     /// active toggle the page's. The group can hide a toggle only by leaving
     /// it out, nor take back one it let go, so the toggles are made anew.
@@ -344,7 +352,7 @@ impl Inner {
                 self.toggles.add(self.toggle(name, tooltip, icon));
             }
         }
-        (self.toggles).set_active_name(self.pages.visible_child_name().as_deref());
+        self.activate_toggle();
         // A toggle alone has nothing to choose between. Without the toggles,
         // the header bar keeps no room of its own above the page.
         let alone = self.toggles.n_toggles() <= 1;
