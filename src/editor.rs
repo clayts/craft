@@ -918,8 +918,12 @@ impl Editor {
     /// Whether git is at work on files, as the window says, so that the
     /// file's changing waits to be taken up until it is done.
     fn holds_changes(&self) -> bool {
-        (self.root().and_downcast::<crate::window::Window>())
-            .is_some_and(|window| window.holds_changes())
+        self.window().is_some_and(|window| window.holds_changes())
+    }
+
+    /// The window the editor is in, if it is in one.
+    pub fn window(&self) -> Option<crate::window::Window> {
+        self.root().and_downcast()
     }
 
     /// Takes up the file's changing on disk while git was at work, unless it

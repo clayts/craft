@@ -101,7 +101,7 @@ pub fn rename_at(
         let Some(editor) = editor.upgrade() else {
             return false;
         };
-        let Some(win) = editor.root().and_downcast::<Window>() else {
+        let Some(win) = editor.window() else {
             return false;
         };
         let Some((result, origin)) = result else {

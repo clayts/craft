@@ -280,21 +280,16 @@ impl Links {
             return;
         }
         let generation = editor.generation();
-        let requests: Vec<_> = (documents.iter())
-            .map(|document| {
-                (
-                    Rc::downgrade(document),
-                    document.encoding(),
-                    document.document_links(),
-                )
-            })
-            .collect();
+        // Asked of every server at once.
+        let requests = (documents.iter()).map(|document| {
+            let (weak, encoding) = (Rc::downgrade(document), document.encoding());
+            let request = document.document_links();
+            async move { (weak, encoding, request.await) }
+        });
+        let requests = futures_util::future::join_all(requests);
         let links = Rc::downgrade(self);
         self.request.run(async move {
-            let mut found = Vec::new();
-            for (document, encoding, request) in requests {
-                found.push((document, encoding, request.await));
-            }
+            let found = requests.await;
             let Some(links) = links.upgrade() else {
                 return;
             };
@@ -425,8 +420,7 @@ struct Finder {
 
 impl Finder {
     fn new(editor: &Editor) -> Self {
-        let root = (editor.ancestor(Window::static_type()))
-            .and_downcast::<Window>()
+        let root = (editor.window())
             .and_then(|win| win.project())
             .and_then(|project| project.path());
         let own = (!editor.is_untitled())
@@ -537,19 +531,13 @@ pub fn follow_at(editor: &Editor, iter: &gtk::TextIter) -> bool {
         return false;
     };
     if let Destination::Here(fragment) = &link.destination {
-        if let Some(win) = editor
-            .ancestor(Window::static_type())
-            .and_downcast::<Window>()
-        {
+        if let Some(win) = editor.window() {
             history::leave(&win);
         }
         go_to(editor, &Place::from_fragment(fragment));
         return true;
     }
-    let Some(win) = editor
-        .ancestor(Window::static_type())
-        .and_downcast::<Window>()
-    else {
+    let Some(win) = editor.window() else {
         return false;
     };
     let win = win.downgrade();
@@ -646,10 +634,7 @@ fn go_to(editor: &Editor, place: &Place) {
         let markdown = editor.language().as_deref() == Some("markdown");
         let found = anchor::line_of(&text, anchor, markdown);
         let Some(line) = found.and_then(|line| u32::try_from(line).ok()) else {
-            if let Some(win) = editor
-                .ancestor(Window::static_type())
-                .and_downcast::<Window>()
-            {
+            if let Some(win) = editor.window() {
                 win.toast(&format!("No heading “{anchor}” found"));
             }
             return;
