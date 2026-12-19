@@ -1,6 +1,8 @@
 //! The project's file tree, loaded lazily and kept up to date, leaving out
 //! what git ignores. Each row has a menu to move or rename its file, or to
-//! trash it.
+//! trash it, and can be dragged onto a folder to move it there.
+
+mod dragging;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -31,6 +33,7 @@ pub fn new(
     on_open: impl Fn(gio::File) + 'static,
     on_change: impl Fn() + 'static,
 ) -> gtk::ListView {
+    let project = root.clone();
     let filter = gtk::CustomFilter::new(|_| false);
     let ignores = git::Ignores::new(glib::clone!(
         #[weak]
@@ -70,6 +73,7 @@ pub fn new(
 
     let view = listing::view(&tree, &factory);
     view.insert_action_group("tree", Some(&actions(&target)));
+    view.add_controller(dragging::target(&view, &project));
     view.connect_activate(move |_, position| {
         let Some(row) = tree.row(position) else {
             return;
@@ -397,6 +401,7 @@ fn factory(target: &Target) -> gtk::SignalListItemFactory {
                 target,
                 move |row| menu(&target, row)
             )));
+            expander.add_controller(dragging::source(&expander));
             list_item(item).set_child(Some(&expander));
         }
     ));

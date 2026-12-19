@@ -219,7 +219,10 @@ server links to others, such as an HTML element's in its opening and closing
 tags, is typed in them too. Moving or renaming a file or folder, from its
 menu in the file tree, has the servers update what refers to it, such as
 imports, where one running would and the dialog is left ticked to, leaving the
-files they change unsaved.
+files they change unsaved, as does dragging it in the tree onto a folder, or a
+file in one, or below the rows for the project's own folder, to move it there,
+the folders opening as they are dragged over and the tree scrolling at its
+edges.
 
 ## Configuration
 
